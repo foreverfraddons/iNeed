@@ -320,7 +320,11 @@ end
 
 function B:Update()
   local c = cfg()
-  local f = c.on and not B.standDown and navFrame()
+  -- only for what EyeKneed itself is leading you to: quests the game tracks, other addons' pins and
+  -- your own map pins keep the game's own marker
+  local W = Q.Waypoint
+  local mine = Q.Track and Q.Track:Current() and W and W:IsOurs()
+  local f = c.on and not B.standDown and mine and navFrame()
   local d = f and distance()
   if not f or not d or B.hush or (Q.CollectOnly and Q.CollectOnly()) or (Q.OnTaxi and Q.OnTaxi()) then
     if frame and frame:IsShown() then frame:Hide() end
