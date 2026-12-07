@@ -98,7 +98,7 @@ local function build()
   f.text:SetMaxLines(2)
   f.sub = T.Text(f, 11, T.c.text)
   f.sub:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 64, 9)
-  f.sub:SetPoint("RIGHT", f, "RIGHT", -112, 0)
+  f.sub:SetPoint("RIGHT", f, "RIGHT", -138, 0)
   f.sub:SetWordWrap(false)
   local close = CreateFrame("Button", nil, f)
   close:SetSize(18, 18)
@@ -260,6 +260,24 @@ function G:Start(c)
   return true
 end
 function G:Active() return cur ~= nil end
+
+-- no flight paths known for this character yet (they're learned from a flight master's map): say so
+-- once per guide, naming the nearest of your flight masters, and re-route by itself once they're known
+function G:FlightTip(here)
+  if not cur or TR:KnownCount() > 0 then return end
+  for _, s in ipairs(cur.route.steps) do if s.type == "fly" then return end end
+  local n, d
+  if here then n, d = TR:NearestMine(here) end
+  I:Print("I don't know your flight paths yet, so this way doesn't fly. Talk to any flight master and open the flight map once"
+    .. (n and d and d < 3000 and (" (nearest: " .. (n.name:match("^(.-),") or n.name) .. ", " .. I.Yards(d) .. ")") or "")
+    .. " - I'll learn them all and work the way out again.")
+end
+I:On("IN_TAXI_LEARNED", function()
+  if not cur or I.OnTaxi() then return end
+  local hadFly
+  for _, s in ipairs(cur.route.steps) do if s.type == "fly" then hadFly = true end end
+  if not hadFly then G:Replan(true) end
+end)
 function G:Describe()
   if not cur then return end
   return cur.c, cur.route, cur.idx
@@ -336,6 +354,7 @@ function I:Go(c, mode)
       local r = cur.route
       I:Print("Guiding you to |cffe0b04a" .. c.name .. "|r: " .. #r.steps .. (#r.steps == 1 and " step" or " steps")
         .. ", about " .. I.Time(r.t) .. ".")
+      G:FlightTip(here)
       return true
     end
     I:Print("No route found to " .. c.name .. " from here (no flight path or ship you can use) - a waypoint instead.")

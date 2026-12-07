@@ -198,7 +198,56 @@ function TR:FlightsFrom(id)
   table.sort(out, function(a, b) if a.secs ~= b.secs then return a.secs < b.secs end return a.node.name < b.node.name end)
   return out
 end
-I:On("TAXIMAP_OPENED", function() I.After(0.2, function() pcall(TR.ReadTaxiMap, TR); I:Fire("IN_TAXIMAP"); pcall(TR.TakePlanned, TR) end) end)
+I:On("TAXIMAP_OPENED", function() I.After(0.2, function()
+  local v = TR.version
+  pcall(TR.ReadTaxiMap, TR); I:Fire("IN_TAXIMAP")
+  if TR.version ~= v then I:Fire("IN_TAXI_LEARNED") end
+  pcall(TR.TakePlanned, TR)
+end) end)
+
+-- the world map's flight points (Kalimdor 1414, Eastern Kingdoms 1415): where the game says plainly whether
+-- you've found one (isUndiscovered / state), those count as known without opening a flight map.
+-- Only an explicit answer is trusted; nothing is assumed.
+TR.mapProbe = nil
+function TR:ReadWorldMap()
+  if not (C_TaxiMap and C_TaxiMap.GetTaxiNodesForMap) then TR.mapProbe = "no API" return 0 end
+  load()
+  local v, got, flagged = TR.version, 0, 0
+  for _, map in ipairs({ 1414, 1415 }) do
+    local ok, list = pcall(C_TaxiMap.GetTaxiNodesForMap, map)
+    for _, t in ipairs(ok and type(list) == "table" and list or {}) do
+      got = got + 1
+      local found
+      if type(t.isUndiscovered) == "boolean" and not I.Secret(t.isUndiscovered) then found = not t.isUndiscovered
+      elseif type(t.state) == "number" and not I.Secret(t.state) then found = (t.state == 0 or t.state == 1) end
+      if found ~= nil then flagged = flagged + 1 end
+      local n = found and (byId[t.nodeID] or (type(t.name) == "string" and not I.Secret(t.name) and byName[t.name:lower()]))
+      if n then setKnown(n.id) end
+    end
+  end
+  TR.mapProbe = got .. " points, " .. flagged .. " with a found / not found answer"
+  if TR.version ~= v then I:Fire("IN_TAXI_LEARNED") end
+  return TR.version - v
+end
+I:On("PLAYER_ENTERING_WORLD", function() I.After(2, function() pcall(TR.ReadWorldMap, TR) end) end)
+
+-- your own side's flight master nearest a point (any you know or not)
+function TR:NearestMine(pt)
+  load()
+  local best, bd
+  for _, n in ipairs(nodes) do
+    if TR.Mine(n) and n.i == pt.i then
+      local d = D.Dist(pt, TR.MasterPoint(n))
+      if not bd or d < bd then best, bd = n, d end
+    end
+  end
+  return best, bd
+end
+
+I:Command("flights", "the flight paths EyeKneed knows for this character", function()
+  pcall(TR.ReadWorldMap, TR)
+  I:Print("Flight paths known: " .. TR:KnownCount() .. " (world map: " .. tostring(TR.mapProbe) .. "). Open any flight master's map to fill them in.")
+end)
 
 -- ------------------------------------------------------------------ a planned flight
 -- Picked in the flights window: TR.plan = { to = node id, name, at = time }. The next flight map you
