@@ -220,11 +220,33 @@ local function build()
 end
 
 -- right-click: EyeKneed's own waypoint = stop tracking; any other pin = cleared
+-- right-click: everything the marker stands for goes - EyeKneed's own tracking (else it would put its
+-- pin straight back), the map pin, and whatever the game super-tracks (a quest, a map pin, a vignette).
+-- The marker then stays hidden until something new is tracked, even if the game picks a quest by itself.
 function B.Clear()
-  local W = Q.Waypoint
-  if Q.Track and Q.Track:Current() and W and W:IsOurs() then Q.Track:Stop("you")
-  elseif C_Map and C_Map.ClearUserWaypoint then pcall(C_Map.ClearUserWaypoint) end
+  if Q.Track and Q.Track:Current() then Q.Track:Stop("you") end
+  if C_Map and C_Map.ClearUserWaypoint then pcall(C_Map.ClearUserWaypoint) end
+  local ST = C_SuperTrack
+  if ST then
+    if ST.ClearAllSuperTracked then pcall(ST.ClearAllSuperTracked)
+    else
+      if ST.SetSuperTrackedUserWaypoint then pcall(ST.SetSuperTrackedUserWaypoint, false) end
+      if ST.SetSuperTrackedQuestID then pcall(ST.SetSuperTrackedQuestID, 0) end
+      if ST.ClearSuperTrackedContent then pcall(ST.ClearSuperTrackedContent) end
+      if ST.ClearSuperTrackedMapPin then pcall(ST.ClearSuperTrackedMapPin) end
+    end
+  end
+  B.hush = GetTime()
+  if frame then frame:Hide() end
 end
+-- something new tracked after the right-click (a pin you put, a quest you pick, EyeKneed starting): show again.
+-- (the events the clear itself sets off come within half a second and are ignored)
+local function unhush()
+  if B.hush and GetTime() - B.hush > 0.5 then B.hush = nil end
+end
+Q:On("USER_WAYPOINT_UPDATED", unhush)
+Q:On("SUPER_TRACKING_CHANGED", unhush)
+Q:On("IN_AIM", unhush)
 
 local function tint(c, kind)
   local col = colorOf(kind)
@@ -300,7 +322,7 @@ function B:Update()
   local c = cfg()
   local f = c.on and not B.standDown and navFrame()
   local d = f and distance()
-  if not f or not d or (Q.CollectOnly and Q.CollectOnly()) or (Q.OnTaxi and Q.OnTaxi()) then
+  if not f or not d or B.hush or (Q.CollectOnly and Q.CollectOnly()) or (Q.OnTaxi and Q.OnTaxi()) then
     if frame and frame:IsShown() then frame:Hide() end
     if B.active then B.active = false; restoreBlizzard() end
     lastD, speed, lastKey, wasNear, B.lastDest = nil, 0, nil, nil, nil
