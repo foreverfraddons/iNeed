@@ -891,9 +891,6 @@ local function buildSettings()
     end
   end
   y = y - 52
-  dropdown("Beside the step card", { { id = "left", label = "On its left" }, { id = "right", label = "On its right" } },
-    function() return I.db.arrow.side == "right" and "right" or "left" end,
-    function(id) I.db.arrow.side = id; I.db.arrow.dock = nil end)
   y = y - 4
   head("Layout")
   local note = T.Text(f, 10, T.c.dim)

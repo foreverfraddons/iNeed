@@ -184,7 +184,7 @@ local function buildLookPage(p)
   end
 end
 
--- the arrow page: five looks, left or right of the step card
+-- the arrow page: five looks (where it sits: layout mode)
 local function buildArrowPage(p)
   local A = I.db.arrow
   p.preview = p:CreateTexture(nil, "ARTWORK")
@@ -206,17 +206,11 @@ local function buildArrowPage(p)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     p.styles[i] = b
   end
-  label(p, "Beside the step card", 0, -150)
-  p.left = choice(p, 110, 26, "On its left"); p.left:SetPoint("TOPLEFT", 0, -166)
-  p.right = choice(p, 110, 26, "On its right"); p.right:SetPoint("TOPLEFT", 118, -166)
-  p.left:SetScript("OnClick", function() A.side = "left"; A.dock = nil; apply(); p:Sync() end)
-  p.right:SetScript("OnClick", function() A.side = "right"; A.dock = nil; apply(); p:Sync() end)
-  p:SetHeight(200)
+  p:SetHeight(144)
   function p:Sync()
     local st = A.style or 1
     p.preview:SetTexture(TK().ArrowArt(st))
     for i, b in ipairs(p.styles) do mark(b, st == i) end
-    mark(p.left, A.side ~= "right"); mark(p.right, A.side == "right")
   end
 end
 
@@ -293,7 +287,7 @@ local STEPS = {
   { title = "Make it yours", before = openList, target = function() return menuParts().menu end, page = "look",
     body = "Pick a look - it changes on the list right away." },
   { title = "The arrow", before = openList, target = function() return menuParts().menu end, page = "arrow",
-    body = "The arrow points the way while you're guided. It sits beside the step card." },
+    body = "The arrow points the way while you're guided. Pick how it looks - where it sits is up to you in layout mode, next." },
   { title = "Put things where you want them", before = openList, target = function() return menuParts().menu end,
     body = "Layout mode shows a box for the button, the list, the arrow, the step card and the detail window. Drag them on a grid, resize them from their corners.\n\nIt's in Settings (the gear at the bottom of the list) whenever you want it.",
     extra = { "Edit layout now", function() IN:Stop(true); if I.Layout then I.Layout:Enter() end end } },
