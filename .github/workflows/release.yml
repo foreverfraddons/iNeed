@@ -1,6 +1,6 @@
 # Every push to main that changes the addon (EyeKneed/**) becomes a CurseForge release:
-#   checks the Lua, bumps the patch version (when the current one is already released),
-#   tags vX.Y.Z-beta and uploads with the BigWigs packager.
+#   checks the Lua, bumps the patch version (the repo holds the last released one - 1.6.2 was
+#   uploaded by hand), tags vX.Y.Z-beta and uploads with the BigWigs packager.
 # Needs the repository secret CF_API_KEY (CurseForge API token). The project id is in
 # EyeKneed.toc (## X-Curse-Project-ID). Release type: beta, or set the repository variable
 # RELEASE_TYPE to "release". Actions -> Release -> Run workflow releases by hand.
@@ -53,15 +53,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
           suffix="-beta"; [ "$RELEASE_TYPE" = "release" ] && suffix=""
+          # the version in the repo is the last one released: every release is the next patch
+          # number, written into the .toc and Core.lua and committed back
           v=$(sed -n 's/^## Version: *\([0-9.]*\).*/\1/p' EyeKneed/EyeKneed.toc | head -1)
-          # already released? -> next patch number, written into the .toc and Core.lua
-          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null || git rev-parse -q --verify "refs/tags/v$v-beta" >/dev/null; then
-            IFS=. read -r a b c <<< "$v"; v="$a.$b.$((c + 1))"
-            sed -i "s/^## Version: .*/## Version: $v/" EyeKneed/EyeKneed.toc
-            sed -i "s/^I.version = \".*\"/I.version = \"$v\"/" EyeKneed/Core.lua
-            git commit -am "Version $v [skip ci]"
-            git push origin HEAD:main
-          fi
+          IFS=. read -r a b c <<< "$v"; v="$a.$b.$((c + 1))"
+          sed -i "s/^## Version: .*/## Version: $v/" EyeKneed/EyeKneed.toc
+          sed -i "s/^I.version = \".*\"/I.version = \"$v\"/" EyeKneed/Core.lua
+          git commit -am "Version $v [skip ci]"
+          git push origin HEAD:main
           tag="v$v$suffix"
           git tag -a "$tag" -m "EyeKneed $v"
           git push origin "$tag"
