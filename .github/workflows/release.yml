@@ -62,10 +62,10 @@ jobs:
           sed -i "s/^## Version: .*/## Version: $v/" EyeKneed/EyeKneed.toc
           sed -i "s/^I.version = \".*\"/I.version = \"$v\"/" EyeKneed/Core.lua
           git commit -am "Version $v [skip ci]"
-          git push origin HEAD:main
           tag="v$v$suffix"
           git tag -a "$tag" -m "EyeKneed $v"
-          git push origin "$tag"
+          # (the version commit and its tag in one push, so a tag can't miss its commit)
+          git push --atomic origin HEAD:main "refs/tags/$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Package and upload
