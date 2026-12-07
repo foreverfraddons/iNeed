@@ -1,0 +1,1121 @@
+-- EyeKneed button and its drop-down.
+-- The button: left-click opens the list, right-click the options, drag moves it.
+-- The list: a search box on top, then the quick ones (repairs, food and water, innkeeper, flight
+-- master, stable master, your class trainer) - or what the search finds. Every row shows the nearest
+-- one and has two buttons: "Waypoint" (pin, arrow, line, light) and "Guide me" (step by step).
+-- Click a row itself: a trainer's lessons, a vendor's goods, a flight master's flights (window in
+-- Teach.lua); right-click: the same plus the other choices nearby.
+local I = EyeKneed
+local T, D = I.T, I.Data
+local C, TK = I.Catalog, I.Track
+local M = {}
+I.Menu = M
+
+local btn, menu, opts
+-- the list's measures: the roomy one, or the compact one (settings) - slim rows, one line each
+local MAXROWS = 12
+local ROWS, ROW_H, W = 7, 50, 340
+local function look() return I.db.look or {} end
+local function measures()
+  if look().compact then ROWS, ROW_H, W = 11, 26, 300 else ROWS, ROW_H, W = 7, 50, 340 end
+end
+local rows = {}
+local view = { mode = "root", list = {}, offset = 0, query = nil }
+local candCache = {}            -- query id -> { list, at }
+
+-- ------------------------------------------------------------------ data for the rows
+local function cands(qr)
+  local now = GetTime and GetTime() or 0
+  local e = candCache[qr.id]
+  if e and now - e.at < 4 then return e.list end
+  local here = D:PlayerPos()
+  local ok, list = pcall(qr.find, here)
+  if not ok then I:Debug(list); list = {} end
+  candCache[qr.id] = { list = list, at = now }
+  return list
+end
+local function where(c, noZone)
+  local parts = {}
+  local z = not noZone and D:ZoneName(c.pt)
+  if z then parts[#parts + 1] = z end
+  if c.far then
+    if c.eta == nil then
+      local here = D:PlayerPos()
+      c.eta = here and I.Travel:Estimate(here, c.pt) or false
+    end
+    parts[#parts + 1] = c.eta and ("about " .. I.Time(c.eta) .. " away") or "far away"
+  elseif c.dist then
+    parts[#parts + 1] = I.Yards(c.dist)
+  end
+  local s = table.concat(parts, "  -  ")
+  if #c.tags > 0 then s = s .. "  |cff" .. T.HEX.dim .. "(" .. table.concat(c.tags, ", ") .. ")|r" end
+  return s
+end
+-- (just the name: what he is, is the row's own title - and in the tooltip)
+local function who(c) return c.name end
+
+local function rebuild()
+  local list = {}
+  view.quick = false
+  if view.mode == "cands" and view.query then
+    for _, c in ipairs(cands(view.query)) do
+      list[#list + 1] = { title = who(c), l1 = where(c), icon = view.query.icon, cand = c }
+    end
+  else
+    local qs
+    local text = menu and menu.search:GetText() or ""
+    view.quick = text:gsub("%s", "") == ""      -- (the quick list: its rows can be dragged into your own order)
+    if not view.quick then qs = C:Search(text, 30) else qs = C:Quick() end
+    for _, qr in ipairs(qs) do list[#list + 1] = { title = qr.label, icon = qr.icon, query = qr } end
+  end
+  view.list = list
+  view.offset = math.max(0, math.min(view.offset, math.max(0, #list - ROWS)))
+end
+
+-- is this row about buying something (Food & water, an item)? then an innkeeper is a vendor too
+local function shopping(e)
+  local qr = e and e.query or view.query
+  return qr ~= nil and (qr.id == "food" or qr.itemID ~= nil)
+end
+-- ------------------------------------------------------------------ painting
+local function tipFor(r)
+  local e = r.entry
+  if not e then return end
+  GameTooltip:SetOwner(r, "ANCHOR_RIGHT")
+  GameTooltip:AddLine((e.query and e.query.label) or (e.cand and e.cand.name) or "", T.c.gold[1], T.c.gold[2], T.c.gold[3])
+  local qr = e.query or view.query
+  if qr and qr.info then
+    local ok, lines = pcall(qr.info)
+    for _, l in ipairs(ok and lines or {}) do GameTooltip:AddLine(l, 1, 1, 1, true) end
+  end
+  local c = e.cand
+  if c then
+    if e.query then GameTooltip:AddLine("Nearest: " .. c.name .. (c.sub and c.key:sub(1, 1) == "c" and (" <" .. c.sub .. ">") or ""), 0.31, 0.82, 0.77, true)
+    elseif c.sub and c.key:sub(1, 1) == "c" then GameTooltip:AddLine("<" .. c.sub .. ">", 0.72, 0.62, 0.5) end
+    if c.note then GameTooltip:AddLine(c.note, 1, 1, 1) end
+    for _, l in ipairs(c.lines or {}) do GameTooltip:AddLine(l, 1, 0.82, 0.6, true) end
+    if c.sure == false then GameTooltip:AddLine("Not confirmed yet - EyeKneed learns it when you visit.", 0.72, 0.62, 0.5, true) end
+  end
+  local kind = c and I.Teach and I.Teach.ClickKind(c, shopping(e))
+  local HINT = { teach = "Click: what they can teach you", sell = "Click: what they sell", fly = "Click: flights from here, with times and costs",
+    stable = "Click: your stable - pets, slots, what a new slot costs" }
+  if kind then GameTooltip:AddLine(HINT[kind], 0.6, 0.6, 0.6) end
+  if view.quick and view.mode == "root" and e.query then
+    GameTooltip:AddLine("Drag up / down: move this row", 0.6, 0.6, 0.6)
+    GameTooltip:AddLine("Slide left: hide this row", 0.6, 0.6, 0.6)
+  end
+  if c then GameTooltip:AddLine("Right-click: more" .. (e.query and " (other choices nearby)" or ""), 0.6, 0.6, 0.6) end
+  GameTooltip:Show()
+end
+local function paint()
+  if not (menu and menu:IsShown()) then return end
+  local list = view.list
+  local shown = math.min(ROWS, #list)
+  for i = 1, ROWS do
+    local r = rows[i]
+    local e = list[view.offset + i]
+    r.entry = e
+    if e then
+      -- (the nearest one of a query: worked out only for the rows you can see)
+      if e.query and e.cand == nil then
+        local l = cands(e.query)
+        e.cand = l[1] or false
+        e.n = #l
+        if e.cand then
+          e.l0 = who(e.cand)
+          e.l1 = where(e.cand)
+          -- (a note - "Safe for: ..." - has the last line with the distance: the zone is already in the line above)
+          if e.cand.note and e.cand.noteInRoot then e.l1 = where(e.cand, true) .. "  -  " .. e.cand.note end
+          -- (an anvil is an anvil: no name under the title - where it is, then its note)
+          if e.query.bare then e.l0 = where(e.cand); e.l1 = e.cand.note or "" end
+        end
+      end
+      local c = e.cand
+      r.icon:SetTexture(e.icon)
+      r.title:SetText(e.title)
+      if e.query then
+        r.l0:SetText(c and e.l0 or ("|cff" .. T.HEX.dim .. "Nothing known" .. ((e.n or 0) == 0 and "" or " nearby") .. "|r"))
+        r.l1:SetText(c and e.l1 or "")
+      else
+        r.l0:SetText(e.l1 or "")
+        -- the third line: its note ("Safe for: ..."), else its first detail
+        r.l1:SetText((c and (c.note or (c.lines and c.lines[1]))) or "")
+      end
+      -- (compact: just how far it is, beside the title)
+      if look().compact then
+        local s = ""
+        if c then
+          if c.far then s = (c.eta and I.Time(c.eta)) or "far" elseif c.dist then s = I.Yards(c.dist) end
+        end
+        r.l1:SetText(s)
+      end
+      r.way:SetShown(c and true or false)
+      r.guide:SetShown(c and true or false)
+      r:Show()
+    else
+      r:Hide()
+    end
+  end
+  for i = ROWS + 1, MAXROWS do if rows[i] then rows[i].entry = nil; rows[i]:Hide() end end
+  -- the head of the "other choices" view: back, what it is, what it needs
+  local top = 40
+  if view.mode == "cands" and view.query then
+    menu.back:Show()
+    menu.head:SetText(view.query.label)
+    local info = ""
+    if view.query.info then
+      local ok, lines = pcall(view.query.info)
+      if ok then info = table.concat(lines, "\n") end
+    end
+    menu.info:SetText(info)
+    menu.head:Show(); menu.info:Show()
+    top = top + 22 + ((info ~= "") and (menu.info:GetStringHeight() + 6) or 0)
+  else
+    menu.back:Hide(); menu.head:Hide(); menu.info:Hide()
+  end
+  for i = 1, ROWS do
+    rows[i]:ClearAllPoints()
+    rows[i].baseY = -(top + (i - 1) * ROW_H)
+    rows[i]:SetAlpha(1)
+    rows[i]:SetPoint("TOPLEFT", menu, "TOPLEFT", 8, rows[i].baseY)
+  end
+  -- the foot: what's being tracked, or a hint
+  local a = TK:Current()
+  if a then
+    menu.foot:SetText("|cff" .. T.HEX.teal .. "Tracking:|r " .. (a.label or ""))
+    menu.stop:Show()
+  else
+    menu.stop:Hide()
+    if #list == 0 then menu.foot:SetText("Nothing found. Try fewer words.")
+    elseif #list > ROWS then menu.foot:SetText(("%d-%d of %d  -  scroll for more"):format(view.offset + 1, view.offset + shown, #list))
+    else menu.foot:SetText("Search: expert leatherworking, banker, mailbox, an item, a name") end
+  end
+  menu:SetHeight(top + math.max(1, shown) * ROW_H + 30)
+  -- how many rows are hidden: on the icon beside the settings one
+  local n = 0
+  for _, q in ipairs(C:Quick(true)) do if C.IsHidden(q) then n = n + 1 end end
+  menu.hiddenBtn.count:SetText(n > 0 and n or "")
+  menu.hiddenBtn.icon:SetDesaturated(n == 0)
+  menu.hiddenBtn.icon:SetAlpha(n == 0 and 0.55 or 1)
+end
+local function refresh() rebuild(); paint() end
+M.Refresh = function() if menu and menu:IsShown() then candCache = {}; refresh() end end
+
+-- ------------------------------------------------------------------ building
+local function go(entry, mode)
+  local c = entry and entry.cand
+  if not c then return end
+  M:Close()
+  I:Go(c, mode)
+end
+-- a row's shape: roomy (icon, three lines, two named buttons) or compact (one line, two small buttons)
+local function layoutRow(r)
+  local compact = look().compact
+  r:SetSize(W - 16, ROW_H - (compact and 2 or 4))
+  r.icon:ClearAllPoints(); r.title:ClearAllPoints(); r.l0:ClearAllPoints(); r.l1:ClearAllPoints()
+  r.way:ClearAllPoints(); r.guide:ClearAllPoints()
+  if compact then
+    r.icon:SetSize(18, 18); r.icon:SetPoint("LEFT", 5, 0)
+    r.title:SetPoint("LEFT", r.icon, "RIGHT", 6, 0); r.title:SetPoint("RIGHT", r, "RIGHT", -112, 0)
+    r.l0:Hide()
+    r.l1:SetPoint("RIGHT", r, "RIGHT", -56, 0); r.l1:SetWidth(54); r.l1:SetJustifyH("RIGHT")
+    r.guide:SetSize(22, 20); r.guide:SetPoint("RIGHT", -4, 0)
+    r.way:SetSize(22, 20); r.way:SetPoint("RIGHT", r.guide, "LEFT", -3, 0)
+    r.way.label:Hide(); r.guide.label:Hide(); r.way.ic:Show(); r.guide.ic:Show()
+  else
+    r.icon:SetSize(32, 32); r.icon:SetPoint("LEFT", 7, 0)
+    r.title:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 8, 3); r.title:SetPoint("RIGHT", r, "RIGHT", -84, 0)
+    r.l0:Show()
+    r.l0:SetPoint("TOPLEFT", r.title, "BOTTOMLEFT", 0, -2); r.l0:SetPoint("RIGHT", r, "RIGHT", -84, 0)
+    r.l1:SetPoint("TOPLEFT", r.l0, "BOTTOMLEFT", 0, -1); r.l1:SetPoint("RIGHT", r, "RIGHT", -84, 0); r.l1:SetJustifyH("LEFT")
+    r.way:SetSize(74, 19); r.way:SetPoint("TOPRIGHT", -5, -4)
+    r.guide:SetSize(74, 19); r.guide:SetPoint("TOPRIGHT", r.way, "BOTTOMRIGHT", 0, -2)
+    r.way.label:Show(); r.guide.label:Show(); r.way.ic:Hide(); r.guide.ic:Hide()
+  end
+end
+local function makeRow(i)
+  local r = CreateFrame("Button", nil, menu)
+  r.slot = i
+  r:SetSize(W - 16, ROW_H - 4)
+  r.bg = T.RFill(r, "bg2")
+  T.Border(r, T.c.line)
+  r.icon = r:CreateTexture(nil, "ARTWORK")
+  r.icon:SetSize(32, 32)
+  r.icon:SetPoint("LEFT", 7, 0)
+  r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+  r.title = T.Text(r, 12, T.c.gold)
+  r.title:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 8, 3)
+  r.title:SetPoint("RIGHT", r, "RIGHT", -84, 0)
+  r.title:SetWordWrap(false)
+  r.l0 = T.Text(r, 10, T.c.text)
+  r.l0:SetPoint("TOPLEFT", r.title, "BOTTOMLEFT", 0, -2)
+  r.l0:SetPoint("RIGHT", r, "RIGHT", -84, 0)
+  r.l0:SetWordWrap(false)
+  r.l1 = T.Text(r, 10, T.c.dim)
+  r.l1:SetPoint("TOPLEFT", r.l0, "BOTTOMLEFT", 0, -1)
+  r.l1:SetPoint("RIGHT", r, "RIGHT", -84, 0)
+  r.l1:SetWordWrap(false)
+  r.way = T.Button(r, "Waypoint", 74, 19)
+  r.way:SetPoint("TOPRIGHT", -5, -4)
+  r.way.tip = "A pin on the map, an arrow and a line to it; it lights up when you're close."
+  r.way:SetScript("OnClick", function() go(r.entry, "waypoint") end)
+  r.guide = T.Button(r, "Guide me", 74, 19)
+  r.guide:SetPoint("TOPRIGHT", r.way, "BOTTOMRIGHT", 0, -2)
+  r.guide.tip = "The fastest way there, one step at a time: flight paths, zeppelins and boats, your hearthstone."
+  r.guide:SetScript("OnClick", function() go(r.entry, "guide") end)
+  -- (their small faces for the compact list: a pin, an arrow)
+  for _, b in ipairs({ { r.way, "pin" }, { r.guide, "arrow" } }) do
+    b[1].ic = b[1]:CreateTexture(nil, "OVERLAY")
+    b[1].ic:SetTexture(I.MEDIA .. b[2])
+    b[1].ic:SetSize(14, 14)
+    b[1].ic:SetPoint("CENTER")
+    b[1].ic:SetVertexColor(T.rgba(T.c.gold))
+    b[1].ic:Hide()
+  end
+  r.way.tip = "Waypoint: a pin on the map, an arrow and a line to it; it lights up when you're close."
+  r.guide.tip = "Guide me: the fastest way there, one step at a time - flight paths, zeppelins and boats, your hearthstone."
+  layoutRow(r)
+  r:SetScript("OnEnter", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)); tipFor(s) end)
+  r:SetScript("OnLeave", function(s) T.SetBorderColor(s, T.rgba(T.c.line)); GameTooltip:Hide() end)
+  r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  r:SetScript("OnClick", function(s, button)
+    local e = s.entry
+    if not e then return end
+    local c = e.cand or nil
+    local others = e.query and function() view.mode, view.query, view.offset = "cands", e.query, 0; refresh() end or nil
+    -- right-click: everything you can do with this one
+    if button == "RightButton" then
+      if c and I.Teach then GameTooltip:Hide(); I.Teach:Context(c, others) end
+      return
+    end
+    -- left-click: what he's for - a trainer's lessons, a vendor's goods, a flight master's flights, a
+    -- hunter's stable. Nothing for anyone / anything else (innkeeper, banker, mailbox, moonwell, anvil,
+    -- forge): the other choices nearby are in the right-click menu.
+    if c and I.Teach and I.Teach:Open(c, nil, shopping(e)) then GameTooltip:Hide() end
+  end)
+  -- drag a row of the quick list to move it (saved: EyeKneedDB.order)
+  r:RegisterForDrag("LeftButton")
+  r:SetScript("OnDragStart", function(s) M:DragStart(s) end)
+  r:SetScript("OnDragStop", function() M:DragStop() end)
+  r:EnableMouseWheel(true)
+  r:SetScript("OnMouseWheel", function(_, d) M:Scroll(d) end)
+  rows[i] = r
+end
+-- ------------------------------------------------------------------ your own order (drag and drop)
+local drag = { from = nil }
+local function dropIndex()
+  -- the place in the list the cursor points at: before the row it is over (upper half) or after it
+  if not menu then return nil end
+  local _, y = GetCursorPosition()
+  y = y / menu:GetEffectiveScale()
+  local n = #view.list
+  local first, lastShown
+  for i = 1, ROWS do
+    local r = rows[i]
+    if r:IsShown() and r:GetTop() and r:GetBottom() then
+      first = first or r
+      lastShown = i
+      if y <= r:GetTop() + 2 and y >= r:GetBottom() - 2 then
+        local mid = (r:GetTop() + r:GetBottom()) / 2
+        return view.offset + i + (y < mid and 1 or 0), r, y < mid
+      end
+    end
+  end
+  if first and y > first:GetTop() then return view.offset + 1, first, false end
+  if lastShown then return math.min(n + 1, view.offset + lastShown + 1), rows[lastShown], true end
+end
+function M:DragStart(r)
+  local e = r.entry
+  if not (view.quick and view.mode == "root" and e and e.query) then return end
+  drag.from = view.offset + r.slot
+  drag.key = C.OrderKey(e.query)
+  drag.entry = e
+  drag.mode, drag.dx = nil, 0
+  drag.x0, drag.y0 = GetCursorPosition()
+  GameTooltip:Hide()
+  if not menu.ghost then
+    local g = CreateFrame("Frame", nil, menu)
+    g:SetSize(W - 16, 26)
+    g:SetFrameStrata("TOOLTIP")
+    g.bg = T.RFill(g, "bg2")
+    T.Border(g, T.c.accent)
+    g.icon = g:CreateTexture(nil, "ARTWORK")
+    g.icon:SetSize(20, 20)
+    g.icon:SetPoint("LEFT", 6, 0)
+    g.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    g.text = T.Text(g, 12, T.c.gold)
+    g.text:SetPoint("LEFT", g.icon, "RIGHT", 8, 0)
+    menu.ghost = g
+    local l = menu:CreateTexture(nil, "OVERLAY")
+    l:SetHeight(2)
+    l:SetColorTexture(T.c.teal[1], T.c.teal[2], T.c.teal[3], 1)
+    menu.dropLine = l
+    local wait = 0
+    g:SetScript("OnUpdate", function(s, el)
+      local x, y = GetCursorPosition()
+      local sc = UIParent:GetEffectiveScale()
+      -- which way it's going decides what the drag is: sideways to the left = slide it away (hide),
+      -- anything else = move it up or down the list
+      local dx, dy = (x - (drag.x0 or x)) / sc, (y - (drag.y0 or y)) / sc
+      if not drag.mode and (math.abs(dx) > 14 or math.abs(dy) > 10) then
+        drag.mode = (dx < 0 and math.abs(dx) > math.abs(dy) * 1.3) and "slide" or "move"
+        if drag.mode == "move" then
+          s:SetAlpha(1)
+          if drag.row then drag.row:SetAlpha(0.35) end
+        end
+      end
+      if drag.mode ~= "move" then
+        menu.dropLine:Hide()
+        if drag.mode == "slide" and drag.row then
+          drag.dx = math.min(0, dx)
+          local ms = menu:GetEffectiveScale() / sc
+          drag.row:ClearAllPoints()
+          drag.row:SetPoint("TOPLEFT", menu, "TOPLEFT", 8 + drag.dx / ms, drag.row.baseY or 0)
+          drag.row:SetAlpha(math.max(0.2, 1 + drag.dx / 170))
+        end
+        return
+      end
+      s:ClearAllPoints()
+      s:SetPoint("LEFT", UIParent, "BOTTOMLEFT", x / sc + 12, y / sc)
+      -- (near the top / bottom edge of the list: it scrolls)
+      wait = wait - el
+      local top, bottom = rows[1]:GetTop(), rows[math.max(1, math.min(ROWS, #view.list))]:GetBottom()
+      local my = y / menu:GetEffectiveScale()
+      if wait <= 0 and top and bottom then
+        if my > top - 6 and view.offset > 0 then M:Scroll(1); wait = 0.18
+        elseif my < bottom + 6 and view.offset < #view.list - ROWS then M:Scroll(-1); wait = 0.18 end
+      end
+      local _, row, after = dropIndex()
+      if row then
+        menu.dropLine:ClearAllPoints()
+        menu.dropLine:SetPoint("LEFT", row, after and "BOTTOMLEFT" or "TOPLEFT", 2, after and -2 or 2)
+        menu.dropLine:SetPoint("RIGHT", row, after and "BOTTOMRIGHT" or "TOPRIGHT", -2, after and -2 or 2)
+        menu.dropLine:Show()
+      else
+        menu.dropLine:Hide()
+      end
+    end)
+  end
+  menu.ghost.icon:SetTexture(e.icon)
+  menu.ghost.text:SetText(e.query.label or e.title or "")
+  menu.ghost:SetSize(W - 16, 26)
+  menu.ghost:SetAlpha(0)          -- (shown once it's clear the row is being moved, not slid away)
+  menu.ghost:Show()
+  drag.row = r
+end
+function M:DragStop()
+  if not drag.from then return end
+  local from = drag.from
+  drag.from = nil
+  if menu.ghost then menu.ghost:Hide(); menu.dropLine:Hide() end
+  if drag.row then drag.row:SetAlpha(1); drag.row = nil end
+  local mode, dx, entry = drag.mode, drag.dx or 0, drag.entry
+  drag.mode, drag.entry = nil, nil
+  if mode ~= "move" then
+    paint()                       -- (the row back in its place)
+    if mode == "slide" and dx <= -80 and entry then M:AskHide(entry) end
+    return
+  end
+  local to = dropIndex()
+  if not (to and view.quick and view.mode == "root") then return end
+  -- the whole list as it stands, with the dragged row taken out and put in at its new place
+  local keys = {}
+  for _, e in ipairs(view.list) do keys[#keys + 1] = e.query and C.OrderKey(e.query) or false end
+  local key = keys[from]
+  if not key or key ~= drag.key then return end
+  if to > from then to = to - 1 end
+  if to == from then return end
+  table.remove(keys, from)
+  table.insert(keys, math.max(1, math.min(#keys + 1, to)), key)
+  local order = {}
+  for _, k in ipairs(keys) do if k then order[#order + 1] = k end end
+  I.db.order = order
+  refresh()
+end
+function M:ResetOrder() I.db.order = nil; if menu and menu:IsShown() then refresh() end end
+
+-- ------------------------------------------------------------------ hiding rows (slide one to the left)
+-- Asked every time. The first time ever, the icon that brings rows back is lit and pointed at.
+function M:PointAtHidden(on)
+  if not menu then return end
+  local p = menu.pointer
+  if on and not p then
+    p = CreateFrame("Frame", nil, menu)
+    menu.pointer = p
+    p:SetFrameStrata("TOOLTIP")
+    p:SetSize(40, 40)
+    p.glow = p:CreateTexture(nil, "BACKGROUND")
+    p.glow:SetTexture(I.MEDIA .. "glow")
+    p.glow:SetBlendMode("ADD")
+    p.glow:SetVertexColor(1, 0.85, 0.2, 1)
+    p.glow:SetPoint("CENTER", menu.hiddenBtn, "CENTER")
+    p.arrow = p:CreateTexture(nil, "OVERLAY")
+    p.arrow:SetTexture(I.MEDIA .. "arrow")
+    p.arrow:SetSize(34, 34)
+    p.arrow:SetRotation(math.pi)            -- pointing down at the icon
+    p.arrow:SetVertexColor(1, 0.85, 0.2, 1)
+    local t = 0
+    p:SetScript("OnUpdate", function(s, el)
+      t = t + el
+      local w = (math.sin(t * 5) + 1) / 2
+      s.arrow:ClearAllPoints()
+      s.arrow:SetPoint("BOTTOM", menu.hiddenBtn, "TOP", 0, 4 + w * 16)     -- in and out
+      local sz = 44 + w * 22
+      s.glow:SetSize(sz, sz)
+      s.glow:SetAlpha(0.5 + w * 0.5)
+    end)
+  end
+  if p then p:SetShown(on and true or false) end
+end
+function M:AskHide(e)
+  local key = C.OrderKey(e.query)
+  local name = (e.query.label or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("%s+%d+ / %d+.*$", "")
+  local first = not I.db.hideTipSeen
+  local text = "Hide |cff" .. T.HEX.gold .. name .. "|r from the list?\n\nYou can bring it back whenever you want"
+    .. (first and ": the gold arrow is pointing at the hidden list, beside the settings icon." or " from the hidden list.")
+  if first then I.db.hideTipSeen = true; M:PointAtHidden(true) end
+  I.Teach:Confirm(text, "Yes, hide it", function()
+    I.db.hidden[key] = true
+    if I.db.shown then I.db.shown[key] = nil end
+    refresh()
+  end, function() M:PointAtHidden(false) end)
+end
+-- bring a row back (no key: all of them); one that isn't for this character is shown because you asked
+function M:Unhide(key)
+  I.db.shown = I.db.shown or {}
+  for _, e in ipairs(C:Quick(true)) do
+    local k = C.OrderKey(e)
+    if (key == nil or k == key) and C.IsHidden(e) then
+      I.db.hidden[k] = nil
+      if not C.Usable(e) then I.db.shown[k] = true end
+    end
+  end
+  refresh()
+end
+
+-- the hidden list: what you slid away, a click brings one back
+local hiddenPop
+local function showHidden()
+  if hiddenPop and hiddenPop:IsShown() then hiddenPop:Hide() return end
+  if not hiddenPop then
+    hiddenPop = CreateFrame("Frame", "EyeKneedHidden", menu)
+    hiddenPop:SetFrameStrata("FULLSCREEN_DIALOG")
+    hiddenPop:EnableMouse(true)
+    T.Panel(hiddenPop)
+    hiddenPop.title = T.Text(hiddenPop, 12, T.c.gold)
+    hiddenPop.title:SetPoint("TOPLEFT", 10, -8)
+    hiddenPop.note = T.Text(hiddenPop, 10, T.c.dim)
+    hiddenPop.note:SetPoint("TOPLEFT", hiddenPop.title, "BOTTOMLEFT", 0, -4)
+    hiddenPop.note:SetWidth(280)
+    hiddenPop.note:SetWordWrap(true)
+    hiddenPop.rows = {}
+    if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedHidden") end
+  end
+  local list = {}
+  for _, e in ipairs(C:Quick(true)) do
+    if C.IsHidden(e) then list[#list + 1] = e end
+  end
+  hiddenPop.title:SetText("Hidden rows")
+  hiddenPop.note:SetText(#list == 0 and "Nothing is hidden. Slide a row of the list to the left to hide it."
+    or "Click one to bring it into the list. The ones marked are hidden because this character has no use for them - you can still have them.")
+  local y = -(24 + (hiddenPop.note:GetStringHeight() or 12) + 6)
+  for i = 1, math.max(#list + 1, #hiddenPop.rows) do
+    local r = hiddenPop.rows[i]
+    if not r then
+      r = CreateFrame("Button", nil, hiddenPop)
+      r:SetSize(284, 20)
+      r.icon = r:CreateTexture(nil, "ARTWORK")
+      r.icon:SetSize(16, 16)
+      r.icon:SetPoint("LEFT", 4, 0)
+      r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+      r.text = T.Text(r, 11, T.c.text)
+      r.text:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
+      r.hl = r:CreateTexture(nil, "HIGHLIGHT")
+      r.hl:SetAllPoints()
+      r.hl:SetColorTexture(1, 1, 1, 0.1)
+      r:SetScript("OnClick", function(s) hiddenPop:Hide(); M:Unhide(s.key); if s.all then M:Unhide(nil) end end)
+      hiddenPop.rows[i] = r
+    end
+    local e = list[i]
+    if e then
+      r.key, r.all = C.OrderKey(e), nil
+      r.icon:SetTexture(e.icon); r.icon:Show()
+      local why = (not C.Usable(e)) and C.NeedText(e) or nil
+      r.text:SetText((e.label or ""):gsub("%s+%d+ / %d+.*$", "") .. (why and ("  |cff" .. T.HEX.dim .. why .. "|r") or ""))
+    elseif i == #list + 1 and #list > 1 then
+      r.key, r.all = nil, true
+      r.icon:Hide()
+      r.text:SetText("|cff" .. T.HEX.gold .. "Bring them all back|r")
+    else
+      r.key, r.all = nil, nil
+    end
+    if e or r.all then
+      r:ClearAllPoints()
+      r:SetPoint("TOPLEFT", 6, y)
+      r:Show()
+      y = y - 21
+    else
+      r:Hide()
+    end
+  end
+  hiddenPop:SetSize(296, -y + 8)
+  hiddenPop:ClearAllPoints()
+  hiddenPop:SetPoint("BOTTOMRIGHT", menu.hiddenBtn, "TOPRIGHT", 0, 6)
+  hiddenPop:Show()
+end
+
+function M:Scroll(d)
+  local max = math.max(0, #view.list - ROWS)
+  local o = math.max(0, math.min(max, view.offset - d))
+  if o ~= view.offset then view.offset = o; paint() end
+end
+
+local function buildMenu()
+  menu = CreateFrame("Frame", "EyeKneedMenu", UIParent)
+  menu:SetSize(W, 200)
+  menu:SetFrameStrata("DIALOG")
+  menu:SetClampedToScreen(true)
+  menu:EnableMouse(true)
+  menu:EnableMouseWheel(true)
+  menu:SetScript("OnMouseWheel", function(_, d) M:Scroll(d) end)
+  T.Panel(menu)
+  if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedMenu") end
+  -- search
+  local box = CreateFrame("EditBox", "EyeKneedSearchBox", menu)
+  menu.search = box
+  box:SetSize(W - 16, 24)
+  box:SetPoint("TOPLEFT", 8, -8)
+  box:SetAutoFocus(false)
+  box:SetFont(T.FONT, 12, "")
+  box:SetTextColor(T.rgba(T.c.text))
+  box:SetTextInsets(26, 8, 0, 0)
+  box:SetMaxLetters(60)
+  box.bg = T.RFill(box, "bg2")
+  T.Border(box, T.c.line)
+  local glass = box:CreateTexture(nil, "OVERLAY")
+  glass:SetTexture("Interface\\Common\\UI-Searchbox-Icon")
+  glass:SetSize(14, 14)
+  glass:SetPoint("LEFT", 7, -1)
+  glass:SetVertexColor(T.rgba(T.c.dim))
+  box.hint = T.Text(box, 11, T.c.dim)
+  box.hint:SetPoint("LEFT", 26, 0)
+  box.hint:SetText("I need...  (type to search)")
+  box:SetScript("OnTextChanged", function(s)
+    s.hint:SetShown(s:GetText() == "")
+    view.mode, view.query, view.offset = "root", nil, 0
+    I.Throttle("search", 0.15, refresh)
+  end)
+  box:SetScript("OnEscapePressed", function(s)
+    if s:GetText() ~= "" then s:SetText("") else s:ClearFocus(); M:Close() end
+  end)
+  box:SetScript("OnEnterPressed", function(s)
+    s:ClearFocus()
+    local e = view.list[1]
+    if e and e.cand == nil and e.query then e.cand = cands(e.query)[1] or false end
+    if e and e.cand then go(e, "waypoint") end
+  end)
+  box:SetScript("OnEditFocusGained", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)) end)
+  box:SetScript("OnEditFocusLost", function(s) T.SetBorderColor(s, T.rgba(T.c.line)) end)
+  -- the "other choices" head
+  menu.back = T.Button(menu, "< Back", 56, 18)
+  menu.back:SetPoint("TOPLEFT", 8, -38)
+  menu.back:SetScript("OnClick", function() view.mode, view.query, view.offset = "root", nil, 0; refresh() end)
+  menu.head = T.Text(menu, 12, T.c.gold)
+  menu.head:SetPoint("LEFT", menu.back, "RIGHT", 8, 0)
+  menu.head:SetPoint("RIGHT", menu, "RIGHT", -10, 0)
+  menu.head:SetWordWrap(false)
+  menu.info = T.Text(menu, 10, T.c.text)
+  menu.info:SetPoint("TOPLEFT", menu.back, "BOTTOMLEFT", 2, -5)
+  menu.info:SetWidth(W - 22)
+  menu.info:SetWordWrap(true)
+  menu.info:SetSpacing(2)
+  for i = 1, MAXROWS do makeRow(i) end
+  menu.foot = T.Text(menu, 10, T.c.dim)
+  menu.foot:SetPoint("BOTTOMLEFT", 12, 9)
+  menu.foot:SetPoint("RIGHT", menu, "RIGHT", -108, 0)
+  menu.foot:SetWordWrap(false)
+  -- bottom right: settings, and beside it the list of the rows you've hidden
+  local function iconButton(tex, tip)
+    local b = CreateFrame("Button", nil, menu)
+    b:SetSize(20, 20)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetTexture(tex)
+    b.icon:SetAllPoints()
+    b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+    b.hl:SetTexture(tex)
+    b.hl:SetAllPoints()
+    b.hl:SetBlendMode("ADD")
+    b.hl:SetAlpha(0.5)
+    b:SetScript("OnEnter", function(s)
+      GameTooltip:SetOwner(s, "ANCHOR_TOP")
+      GameTooltip:SetText(tip, 1, 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return b
+  end
+  menu.gear = iconButton("Interface\\Buttons\\UI-OptionsButton", "Settings: themes, sizes, compact mode, borders, transparency, the arrow")
+  menu.gear:SetPoint("BOTTOMRIGHT", -8, 6)
+  menu.gear:SetScript("OnClick", function() M:ToggleSettings() end)
+  menu.hiddenBtn = iconButton("Interface\\Icons\\Ability_Stealth", "Hidden rows: bring back what you slid away")
+  menu.hiddenBtn.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+  menu.hiddenBtn.hl:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+  menu.hiddenBtn:SetPoint("RIGHT", menu.gear, "LEFT", -5, 0)
+  menu.hiddenBtn.count = T.Text(menu.hiddenBtn, 10, T.c.text, "OUTLINE")
+  menu.hiddenBtn.count:SetPoint("BOTTOMRIGHT", 3, -3)
+  menu.hiddenBtn:SetScript("OnClick", function() GameTooltip:Hide(); showHidden() end)
+  menu.stop = T.Button(menu, "Stop", 46, 18)
+  menu.stop:SetPoint("RIGHT", menu.hiddenBtn, "LEFT", -6, 0)
+  menu.stop:SetScript("OnClick", function() TK:Stop("you"); paint() end)
+  menu:Hide()
+end
+
+local function anchorMenu()
+  menu:ClearAllPoints()
+  -- (its own spot when you gave it one in the layout mode; else it hangs on the button)
+  if look().menuAt then
+    T.Place(menu, look().menuAt, "CENTER", 0, 80)
+  elseif btn and btn:IsShown() and btn:GetCenter() then
+    local _, cy = btn:GetCenter()
+    local cx = btn:GetCenter()
+    local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+    local s = btn:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    local up = (cy * s) < sh * 0.45
+    local left = (cx * s) > sw * 0.6
+    menu:SetPoint((up and "BOTTOM" or "TOP") .. (left and "RIGHT" or "LEFT"), btn,
+      (up and "TOP" or "BOTTOM") .. (left and "RIGHT" or "LEFT"), 0, up and 6 or -6)
+  else
+    menu:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+  end
+end
+
+-- ------------------------------------------------------------------ the look (settings)
+-- everything the settings change, put on what's on screen
+function M:ApplyLook(quiet)
+  T.Apply()
+  measures()
+  local lk = look()
+  if menu then
+    menu:SetScale(lk.menuScale or 1)
+    menu:SetWidth(W)
+    menu.search:SetSize(W - 16, 24)
+    menu.info:SetWidth(W - 22)
+    for i = 1, MAXROWS do if rows[i] then layoutRow(rows[i]) end end
+    if not quiet and menu:IsShown() then refresh() end
+  end
+  if btn then btn:SetScale(I.db.button.scale or 1) end
+  if _G.EyeKneedGuide then _G.EyeKneedGuide:SetScale(I.db.guide.scale or 1) end
+  if _G.EyeKneedTeach then _G.EyeKneedTeach:SetScale(lk.winScale or 1) end
+  if TK.ApplyArrowLook then TK:ApplyArrowLook() end
+  if menu and menu:IsShown() then anchorMenu() end
+end
+M.Measures = function() measures(); return ROWS, ROW_H, W end
+
+local settings
+local function labelOf(list, cur)
+  for _, e in ipairs(list) do if e.id == cur then return e.label end end
+  return list[1].label
+end
+-- one list of choices for every drop-down of the settings (solid, like the window)
+local dropList
+local function openDrop(owner, items, current, pick)
+  if dropList and dropList:IsShown() and dropList.owner == owner then dropList:Hide() return end
+  if not dropList then
+    dropList = CreateFrame("Frame", "EyeKneedDropList", UIParent)
+    dropList:SetFrameStrata("FULLSCREEN_DIALOG")
+    dropList:EnableMouse(true)
+    T.Panel(dropList, true)
+    dropList.rows = {}
+    if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedDropList") end
+  end
+  dropList.owner = owner
+  for i = 1, math.max(#items, #dropList.rows) do
+    local r = dropList.rows[i]
+    if not r then
+      r = CreateFrame("Button", nil, dropList)
+      r:SetHeight(20)
+      r.text = T.Text(r, 11, T.c.text)
+      r.text:SetPoint("LEFT", 22, 0)
+      r.check = r:CreateTexture(nil, "OVERLAY")
+      r.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+      r.check:SetSize(16, 16)
+      r.check:SetPoint("LEFT", 3, 0)
+      r.hl = r:CreateTexture(nil, "HIGHLIGHT")
+      r.hl:SetAllPoints()
+      r.hl:SetColorTexture(1, 1, 1, 0.1)
+      r:SetScript("OnClick", function(s) dropList:Hide(); if s.fn then s.fn(s.id) end end)
+      dropList.rows[i] = r
+    end
+    local it = items[i]
+    if it then
+      r.id, r.fn = it.id, pick
+      r.text:SetText(it.label)
+      r.check:SetShown(it.id == current)
+      r:ClearAllPoints()
+      r:SetPoint("TOPLEFT", 5, -5 - (i - 1) * 21)
+      r:SetPoint("RIGHT", dropList, "RIGHT", -5, 0)
+      r:Show()
+    else
+      r:Hide()
+    end
+  end
+  dropList:SetSize(owner:GetWidth(), #items * 21 + 10)
+  dropList:ClearAllPoints()
+  dropList:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
+  dropList:Show()
+end
+local function buildSettings()
+  local f = CreateFrame("Frame", "EyeKneedSettings", UIParent)
+  settings = f
+  f:SetSize(290, 100)
+  f:SetFrameStrata("DIALOG")
+  f:SetMovable(true)
+  f:EnableMouse(true)
+  f:SetClampedToScreen(true)
+  f:RegisterForDrag("LeftButton")
+  f:SetScript("OnDragStart", function(s) s:StartMoving() end)
+  f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing() end)
+  f:SetScript("OnHide", function() if dropList then dropList:Hide() end end)
+  T.Panel(f, true)                 -- (solid: the transparency you set never applies to this window)
+  if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedSettings") end
+  f.title = T.Text(f, 14, T.c.gold)
+  f.title:SetPoint("TOPLEFT", 14, -12)
+  f.title:SetText("EyeKneed settings")
+  local close = CreateFrame("Button", nil, f)
+  close:SetSize(20, 20)
+  close:SetPoint("TOPRIGHT", -8, -8)
+  close.x = T.Text(close, 15, T.c.dim)
+  close.x:SetPoint("CENTER")
+  close.x:SetText("x")
+  close:SetScript("OnClick", function() f:Hide() end)
+  local y = -40
+  f.updaters = {}
+  local function refreshAll() for _, u in ipairs(f.updaters) do u() end end
+  local function head(text)
+    local h = T.Text(f, 11, T.c.dim)
+    h:SetPoint("TOPLEFT", 14, y)
+    h:SetText(text)
+    y = y - 17
+  end
+  -- a drop-down: its name on the left, the choice in a box with an arrow on the right
+  local function dropdown(name, items, get, set)
+    local n = T.Text(f, 11, T.c.text)
+    n:SetPoint("TOPLEFT", 14, y - 5)
+    n:SetText(name)
+    local b = T.Button(f, "", 150, 22, true)
+    b:SetPoint("TOPRIGHT", -14, y)
+    b.label:ClearAllPoints()
+    b.label:SetPoint("LEFT", 10, 0)
+    b.arrow = b:CreateTexture(nil, "OVERLAY")
+    b.arrow:SetTexture(I.MEDIA .. "arrow4")
+    b.arrow:SetSize(12, 12)
+    b.arrow:SetPoint("RIGHT", -8, 0)
+    b.arrow:SetRotation(math.pi)
+    b.arrow:SetVertexColor(T.rgba(T.c.gold))
+    b:SetScript("OnClick", function(s)
+      openDrop(s, items, get(), function(id) set(id); M:ApplyLook(); refreshAll() end)
+    end)
+    f.updaters[#f.updaters + 1] = function() b.label:SetText(labelOf(items, get())) end
+    y = y - 26
+  end
+  local function slider(name, lo, hi, step, get, set, fmt)
+    local n = T.Text(f, 11, T.c.text)
+    n:SetPoint("TOPLEFT", 14, y - 2)
+    n:SetText(name)
+    local v = T.Text(f, 11, T.c.gold)
+    v:SetPoint("TOPRIGHT", -14, y - 2)
+    local s = CreateFrame("Slider", nil, f)
+    s:SetOrientation("HORIZONTAL")
+    s:SetSize(110, 16)
+    s:SetPoint("TOPRIGHT", -54, y)
+    s:EnableMouse(true)
+    s.track = s:CreateTexture(nil, "BACKGROUND")
+    s.track:SetColorTexture(1, 1, 1, 0.15)
+    s.track:SetHeight(4)
+    s.track:SetPoint("LEFT"); s.track:SetPoint("RIGHT")
+    s:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+    local th = s.GetThumbTexture and s:GetThumbTexture()
+    if th then th:SetSize(22, 22) end
+    s:SetMinMaxValues(lo, hi)
+    s:SetValueStep(step)
+    if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
+    local busy
+    s:SetScript("OnValueChanged", function(_, val)
+      if busy or type(val) ~= "number" then return end
+      val = math.floor(val / step + 0.5) * step
+      v:SetText(fmt(val))
+      if math.abs((get() or 0) - val) > 0.0001 then set(val); M:ApplyLook() end
+    end)
+    f.updaters[#f.updaters + 1] = function() busy = true; s:SetValue(get() or lo); busy = nil; v:SetText(fmt(get() or lo)) end
+    y = y - 24
+  end
+  local pct = function(v) return math.floor(v * 100 + 0.5) .. "%" end
+  local lk = look
+  head("Look")
+  dropdown("Theme", T.THEMES, function() return lk().theme or "classic" end, function(id) lk().theme = id end)
+  dropdown("Borders", T.BORDERS, function() return lk().border or "theme" end, function(id) lk().border = id end)
+  dropdown("Corners", { { id = "round", label = "Rounded" }, { id = "square", label = "Square" } },
+    function() return lk().square and "square" or "round" end, function(id) lk().square = id == "square" end)
+  dropdown("List", { { id = "roomy", label = "Roomy" }, { id = "compact", label = "Compact" } },
+    function() return lk().compact and "compact" or "roomy" end, function(id) lk().compact = id == "compact" end)
+  slider("Transparency", 0, 0.8, 0.05, function() return 1 - (lk().alpha or 1) end, function(v) lk().alpha = 1 - v end, pct)
+  y = y - 4
+  head("Arrow")
+  f.styles = {}
+  for i = 1, #TK.ARROWS do
+    local b = CreateFrame("Button", nil, f)
+    b:SetSize(44, 44)
+    b:SetPoint("TOPLEFT", 14 + (i - 1) * 54, y)
+    b.bg = T.RFill(b, "bg2S")
+    T.Border(b, T.c.line)
+    b.tex = b:CreateTexture(nil, "ARTWORK")
+    b.tex:SetTexture(TK.ArrowArt(i))
+    b.tex:SetSize(32, 32)
+    b.tex:SetPoint("CENTER")
+    b.tex:SetVertexColor(0.45, 1, 0.4)
+    b:SetScript("OnClick", function() I.db.arrow.style = i; M:ApplyLook(); refreshAll() end)
+    b:SetScript("OnEnter", function(s)
+      GameTooltip:SetOwner(s, "ANCHOR_TOP")
+      GameTooltip:SetText(TK.ARROWS[i], 1, 1, 1)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    f.styles[i] = b
+  end
+  f.updaters[#f.updaters + 1] = function()
+    for i, b in ipairs(f.styles) do
+      T.SetBorderColor(b, T.rgba(((I.db.arrow.style or 1) == i) and T.c.accent or T.c.line))
+    end
+  end
+  y = y - 52
+  dropdown("Beside the step card", { { id = "left", label = "On its left" }, { id = "right", label = "On its right" } },
+    function() return I.db.arrow.side == "right" and "right" or "left" end,
+    function(id) I.db.arrow.side = id; I.db.arrow.dock = nil end)
+  y = y - 4
+  head("Layout")
+  local note = T.Text(f, 10, T.c.dim)
+  note:SetPoint("TOPLEFT", 14, y)
+  note:SetWidth(262)
+  note:SetWordWrap(true)
+  note:SetText("Move and resize the button, the list, the arrow, the step card and the detail window on a grid.")
+  y = y - 30
+  local edit = T.Button(f, "Edit layout", 128, 24, true)
+  edit:SetPoint("TOPLEFT", 14, y)
+  edit:SetScript("OnClick", function() f:Hide(); if I.Layout then I.Layout:Enter() end end)
+  local reset = T.Button(f, "Reset the look", 128, 24, true)
+  reset:SetPoint("TOPRIGHT", -14, y)
+  reset:SetScript("OnClick", function()
+    local lk2 = I.db.look
+    lk2.theme, lk2.alpha, lk2.border, lk2.square, lk2.compact = "classic", 1, "theme", false, false
+    I.db.arrow.style, I.db.arrow.side, I.db.arrow.dock = 1, "left", nil
+    M:ApplyLook()
+    refreshAll()
+  end)
+  y = y - 32
+  f:SetHeight(-y + 6)
+  f:Hide()
+end
+function M:ToggleSettings()
+  if settings and settings:IsShown() then settings:Hide() return end
+  if not settings then buildSettings() end
+  for _, u in ipairs(settings.updaters) do u() end
+  settings:ClearAllPoints()
+  -- beside the list: on its right, or its left when there's no room
+  if menu and menu:IsShown() and menu:GetRight() then
+    local room = UIParent:GetWidth() - menu:GetRight() * menu:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    if room > 300 then settings:SetPoint("TOPLEFT", menu, "TOPRIGHT", 6, 0) else settings:SetPoint("TOPRIGHT", menu, "TOPLEFT", -6, 0) end
+  else
+    settings:SetPoint("CENTER")
+  end
+  settings:Show()
+end
+
+function M:Open(text)
+  if not I.ready then return end
+  if not C:Build() then
+    I:Print("ForeverDB isn't installed or enabled - EyeKneed needs it for its data (CurseForge: ForeverDB).")
+    return
+  end
+  measures()
+  if not menu then buildMenu() end
+  M:ApplyLook(true)
+  if opts then opts:Hide() end
+  candCache = {}
+  view.mode, view.query, view.offset = "root", nil, 0
+  anchorMenu()
+  menu:Show()
+  menu.search:SetText(text or "")
+  menu.search.hint:SetShown((text or "") == "")
+  refresh()
+  if text and text ~= "" then menu.search:SetFocus() end
+end
+function M:Close()
+  if not menu then return end
+  if drag.from then drag.from = nil; if menu.ghost then menu.ghost:Hide(); menu.dropLine:Hide() end; if drag.row then drag.row:SetAlpha(1); drag.row = nil end end
+  menu.search:ClearFocus(); menu:Hide()
+end
+function M:IsOpen() return menu and menu:IsShown() or false end
+function M:Toggle() if M:IsOpen() then M:Close() else M:Open() end end
+I:On("IN_STOPPED", function() I.After(0, function() if menu and menu:IsShown() then paint() end end) end)
+I:On("IN_AIM", function() I.After(0, function() if menu and menu:IsShown() then paint() end end) end)
+
+-- ------------------------------------------------------------------ options (right-click)
+local OPTS = {
+  { "Stop tracking", function() TK:Stop("you") end, show = function() return TK:Current() ~= nil end },
+  { "Arrow", get = function() return I.db.arrow.shown end, set = function(v) I.db.arrow.shown = v end },
+  { "Line on the map and minimap", get = function() return I.db.line end, set = function(v) I.db.line = v; TK:RefreshMap() end },
+  { "Light the target up when close (beam, sparkles)", get = function() return I.db.glow end, set = function(v) I.db.glow = v end },
+  { "Marker in the world (beam, distance)", get = function() return I.db.beacon.on end, set = function(v) I.db.beacon.on = v end,
+    show = function() return not (I.Beacon and I.Beacon.standDown) end },
+  { "Sounds", get = function() return I.db.sound end, set = function(v) I.db.sound = v; I.db.beacon.sound = v end },
+  { "Settings (themes, sizes, compact ...)", function() M:Open(); M:ToggleSettings() end },
+  { "Reset the list's order", function() M:ResetOrder() end, show = function() return I.db.order ~= nil end },
+  { "Lock this button", get = function() return I.db.button.locked end, set = function(v) I.db.button.locked = v end },
+  { "Bigger button", function() M:ButtonScale(math.min(2, (I.db.button.scale or 1) + 0.15)) end },
+  { "Smaller button", function() M:ButtonScale(math.max(0.6, (I.db.button.scale or 1) - 0.15)) end },
+  { "Hide this button  (/eyekneed button)", function() M:ShowButton(false) end },
+}
+local function showOpts()
+  if not opts then
+    opts = CreateFrame("Frame", "EyeKneedOptions", UIParent)
+    opts:SetFrameStrata("DIALOG")
+    opts:EnableMouse(true)
+    T.Panel(opts)
+    opts.rows = {}
+    if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedOptions") end
+  end
+  if menu then M:Close() end
+  local y, n = -8, 0
+  for i, o in ipairs(OPTS) do
+    local r = opts.rows[i]
+    if not r then
+      r = CreateFrame("Button", nil, opts)
+      r:SetSize(214, 20)
+      r.text = T.Text(r, 11, T.c.text)
+      r.text:SetPoint("LEFT", 24, 0)
+      r.check = r:CreateTexture(nil, "OVERLAY")
+      r.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+      r.check:SetSize(18, 18)
+      r.check:SetPoint("LEFT", 3, 0)
+      r.hl = r:CreateTexture(nil, "HIGHLIGHT")
+      r.hl:SetAllPoints()
+      r.hl:SetColorTexture(1, 1, 1, 0.08)
+      r:SetScript("OnClick", function(s)
+        local d = s.opt
+        if d.set then d.set(not d.get()); showOpts() else opts:Hide(); d[2]() end
+      end)
+      opts.rows[i] = r
+    end
+    r.opt = o
+    if o.show == nil or o.show() then
+      r.text:SetText(o[1])
+      r.check:SetShown(o.get and o.get() and true or false)
+      r:ClearAllPoints()
+      r:SetPoint("TOPLEFT", 6, y)
+      r:Show()
+      y, n = y - 21, n + 1
+    else
+      r:Hide()
+    end
+  end
+  opts:SetSize(226, n * 21 + 16)
+  opts:ClearAllPoints()
+  if btn and btn:IsShown() and btn:GetCenter() then
+    local _, cy = btn:GetCenter()
+    local up = cy * btn:GetEffectiveScale() / UIParent:GetEffectiveScale() < UIParent:GetHeight() * 0.45
+    opts:SetPoint(up and "BOTTOMLEFT" or "TOPLEFT", btn, up and "TOPLEFT" or "BOTTOMLEFT", 0, up and 6 or -6)
+  else
+    opts:SetPoint("CENTER")
+  end
+  opts:Show()
+end
+M.ShowOptions = showOpts
+
+-- ------------------------------------------------------------------ the button
+local function buildButton()
+  local cfg = I.db.button
+  btn = CreateFrame("Button", "EyeKneedButton", UIParent)
+  btn:SetSize(46, 46)
+  btn:SetScale(cfg.scale or 1)
+  btn:SetFrameStrata("MEDIUM")
+  btn:SetMovable(true)
+  btn:SetClampedToScreen(true)
+  btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  btn:RegisterForDrag("LeftButton")
+  T.Place(btn, cfg.at, "CENTER", 320, -140)
+  btn.ring = btn:CreateTexture(nil, "BACKGROUND")
+  btn.ring:SetTexture(I.MEDIA .. "glow")
+  btn.ring:SetPoint("CENTER")
+  btn.ring:SetSize(78, 78)
+  btn.ring:SetVertexColor(T.c.teal[1], T.c.teal[2], T.c.teal[3], 0)
+  btn.icon = btn:CreateTexture(nil, "ARTWORK")
+  btn.icon:SetTexture(I.MEDIA .. "icon")
+  btn.icon:SetAllPoints()
+  btn.hl = btn:CreateTexture(nil, "HIGHLIGHT")
+  btn.hl:SetTexture(I.MEDIA .. "glow")
+  btn.hl:SetPoint("CENTER")
+  btn.hl:SetSize(70, 70)
+  btn.hl:SetBlendMode("ADD")
+  btn.hl:SetVertexColor(T.c.gold[1], T.c.gold[2], T.c.gold[3], 0.6)
+  btn:SetScript("OnDragStart", function(s) if not cfg.locked then s:StartMoving() end end)
+  btn:SetScript("OnDragStop", function(s)
+    s:StopMovingOrSizing()
+    cfg.at = T.SaveSpot(s)
+    if menu and menu:IsShown() then anchorMenu() end
+  end)
+  btn:SetScript("OnClick", function(_, b)
+    if b == "RightButton" then
+      if opts and opts:IsShown() then opts:Hide() else showOpts() end
+    else
+      M:Toggle()
+    end
+  end)
+  btn:SetScript("OnEnter", function(s)
+    GameTooltip:SetOwner(s, "ANCHOR_TOP")
+    GameTooltip:AddLine("EyeKneed", T.c.teal[1], T.c.teal[2], T.c.teal[3])
+    local a = TK:Current()
+    if a then GameTooltip:AddLine("Tracking: " .. (a.label or ""), T.c.gold[1], T.c.gold[2], T.c.gold[3], true) end
+    GameTooltip:AddLine("Left-click: what do you need?", 1, 1, 1)
+    GameTooltip:AddLine("Right-click: options" .. (a and " / stop" or ""), 1, 1, 1)
+    GameTooltip:AddLine("Drag to move", 0.6, 0.6, 0.6)
+    GameTooltip:Show()
+  end)
+  btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- a soft pulse while something is being tracked
+  local t = 0
+  btn:SetScript("OnUpdate", function(s, el)
+    if not TK:Current() then
+      if s.pulsing then s.pulsing = nil; s.ring:SetVertexColor(T.c.teal[1], T.c.teal[2], T.c.teal[3], 0) end
+      return
+    end
+    t = t + el
+    s.pulsing = true
+    s.ring:SetVertexColor(T.c.teal[1], T.c.teal[2], T.c.teal[3], 0.35 + 0.3 * math.sin(t * 3))
+  end)
+end
+function M:ShowButton(on)
+  I.db.button.shown = on and true or false
+  if on and not btn then buildButton() end
+  if btn then btn:SetShown(on and true or false) end
+  if not on then I:Print("Button hidden. /eyekneed opens the list, /eyekneed button brings the button back.") end
+end
+function M:ButtonScale(s)
+  I.db.button.scale = s
+  if btn then btn:SetScale(s) end
+end
+
+I:On("IN_READY", function()
+  T.ApplyCommandCenter()
+  if I.db.button.shown then buildButton() end
+end)
+I:Command("button", "show / hide the EyeKneed button", function() M:ShowButton(not I.db.button.shown) end)
+I:Command("stop", "stop tracking", function() TK:Stop("you") end)
+I:Command("reset", "put the button, the arrow and the step card back where they started", function()
+  I.db.button.at, I.db.arrow.at, I.db.guide.at = nil, nil, nil
+  I.db.arrow.dock = nil
+  I.db.button.scale = 1
+  if btn then btn:SetScale(1); T.Place(btn, nil, "CENTER", 320, -140) end
+  if _G.EyeKneedGuide then T.Place(_G.EyeKneedGuide, nil, "TOP", 0, -150) end
+  if I.Track.PlaceArrow then I.Track:PlaceArrow() end
+  M:ShowButton(true)
+end)

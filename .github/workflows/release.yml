@@ -1,0 +1,76 @@
+# Every push to main that changes the addon (EyeKneed/**) becomes a CurseForge release:
+#   checks the Lua, bumps the patch version (when the current one is already released),
+#   tags vX.Y.Z-beta and uploads with the BigWigs packager.
+# Needs the repository secret CF_API_KEY (CurseForge API token). The project id is in
+# EyeKneed.toc (## X-Curse-Project-ID). Release type: beta, or set the repository variable
+# RELEASE_TYPE to "release". Actions -> Release -> Run workflow releases by hand.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ["EyeKneed/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: CurseForge token present?
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+        run: |
+          if [ -z "$CF_API_KEY" ]; then
+            echo "::error::Add the repository secret CF_API_KEY (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+
+      - name: Check the Lua
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lua5.1 > /dev/null
+          for f in EyeKneed/*.lua; do luac5.1 -p "$f"; done
+          # every file the .toc loads must exist
+          grep -v '^#' EyeKneed/EyeKneed.toc | sed 's/\r$//' | grep -v '^\s*$' | while read -r f; do
+            [ -f "EyeKneed/$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
+
+      - name: Version and tag
+        id: ver
+        env:
+          RELEASE_TYPE: ${{ vars.RELEASE_TYPE }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          suffix="-beta"; [ "$RELEASE_TYPE" = "release" ] && suffix=""
+          v=$(sed -n 's/^## Version: *\([0-9.]*\).*/\1/p' EyeKneed/EyeKneed.toc | head -1)
+          # already released? -> next patch number, written into the .toc and Core.lua
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null || git rev-parse -q --verify "refs/tags/v$v-beta" >/dev/null; then
+            IFS=. read -r a b c <<< "$v"; v="$a.$b.$((c + 1))"
+            sed -i "s/^## Version: .*/## Version: $v/" EyeKneed/EyeKneed.toc
+            sed -i "s/^I.version = \".*\"/I.version = \"$v\"/" EyeKneed/Core.lua
+            git commit -am "Version $v [skip ci]"
+            git push origin HEAD:main
+          fi
+          tag="v$v$suffix"
+          git tag -a "$tag" -m "EyeKneed $v"
+          git push origin "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Package and upload
+        uses: BigWigsMods/packager@v2
+        with:
+          args: -g 1.60.1
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}

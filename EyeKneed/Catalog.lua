@@ -1,0 +1,1263 @@
+-- EyeKneed catalog: what you can ask for, and who / where it is.
+-- Built from ForeverDB: NPC titles ("Innkeeper", "Stable Master", "Expert Leatherworker"), its class
+-- and profession trainer lists, vendor stock, flight masters and mailboxes - and from what EyeKneed has
+-- seen in game on this account (who really repairs, who sells food and drink, what a trainer charges).
+-- A query: { id, label, icon, kind, find(here) -> candidates, info() -> lines }.
+-- A candidate: { key = "c123", name, sub, pt, dist, far, sure, tags = {}, lines = {} }.
+local I = EyeKneed
+local D = I.Data
+local C = {}
+I.Catalog = C
+
+local ICON = "Interface\\Icons\\"
+C.ICONS = {
+  repair = ICON .. "Trade_BlackSmithing",
+  food = ICON .. "INV_Misc_Food_15",
+  inn = ICON .. "INV_Misc_Rune_01",
+  flight = ICON .. "Ability_Mount_Wyvern_01",
+  stable = ICON .. "Ability_Hunter_BeastCall",
+  class = ICON .. "INV_Misc_Book_09",
+  trainer = ICON .. "INV_Misc_Book_11",
+  vendor = ICON .. "INV_Misc_Bag_10",
+  item = ICON .. "INV_Misc_Coin_02",
+  npc = ICON .. "INV_Misc_Head_Human_01",
+  mail = ICON .. "INV_Letter_15",
+  moonwell = ICON .. "Spell_Nature_StarFall",
+  trade = ICON .. "INV_Crate_02",
+  lockpick = ICON .. "INV_Misc_Key_03",
+  ammo = ICON .. "INV_Ammo_Arrow_02",
+  anvil = ICON .. "INV_Hammer_20",
+  forge = ICON .. "Spell_Fire_FlameBlades",
+  bank = ICON .. "INV_Misc_Bag_07",
+  search = ICON .. "INV_Misc_Spyglass_03",
+}
+
+-- ------------------------------------------------------------------ professions
+-- WoW Forever's ranks: skill you need, the character level for crafting / gathering professions
+C.RANKS = {
+  { id = 1, name = "Apprentice", cap = 75, skill = 0, level = 5, glevel = 0 },
+  { id = 2, name = "Journeyman", cap = 150, skill = 50, level = 10, glevel = 0 },
+  { id = 3, name = "Expert", cap = 225, skill = 125, level = 20, glevel = 10 },
+  { id = 4, name = "Artisan", cap = 300, skill = 200, level = 35, glevel = 25, alias = "master" },
+}
+C.SKILLS = {
+  [129] = "First Aid", [164] = "Blacksmithing", [165] = "Leatherworking", [171] = "Alchemy",
+  [182] = "Herbalism", [185] = "Cooking", [186] = "Mining", [197] = "Tailoring", [202] = "Engineering",
+  [333] = "Enchanting", [356] = "Fishing", [393] = "Skinning",
+}
+local GATHER = { [182] = true, [186] = true, [393] = true }
+local SECONDARY = { [129] = true, [185] = true, [356] = true }
+-- a trainer of one branch of a profession, not of its ranks
+local SPECIAL = { "dragonscale", "elemental", "tribal", "goblin", "gnom", "armorsmith", "weaponsmith",
+  "shadoweave", "mithril order", "phaseweave", "darkweaver", "transmutation" }
+-- The rank in a trainer's title ("Expert Leatherworker"). A trainer teaches the ranks BELOW his title:
+-- an Expert Leatherworker takes you to Journeyman, an Artisan one to Expert, a Master one to Artisan.
+-- What EyeKneed has seen in a trainer's own list (EyeKneedDB.teaches) wins over the title.
+local TITLE = { apprentice = 1, junior = 1, journeyman = 2, expert = 3, artisan = 4, master = 5 }
+local function titleRank(sub)
+  local low = (sub or ""):lower()
+  for _, w in ipairs(SPECIAL) do if low:find(w, 1, true) then return nil, true end end
+  local first = low:match("^(%a+)")
+  return first and TITLE[first] or nil, false
+end
+-- does this trainer teach rank r of skill line `line`?  true / "maybe" / false
+function C.Teaches(npc, line, r)
+  local seen = I.db and I.db.teaches and I.db.teaches[npc]
+  if seen then return seen >= r end
+  -- ForeverDB's own list of what he teaches, when the database carries it (ptrn)
+  local pt = D.db.ptrn and D.db.ptrn[npc]
+  if type(pt) == "table" then return pt[r] ~= nil end
+  local n = D:NPC(npc)
+  local t, special = titleRank(n and n[2])
+  if special then return false end
+  if GATHER[line] then return true end           -- any gathering trainer teaches every rank
+  if not t then return "maybe" end              -- no rank in the title ("Leatherworking Trainer")
+  return t > r
+end
+
+-- your skill in a profession: rank, max (nil when you don't have it)
+function C.MySkill(line)
+  local want = C.SKILLS[line]
+  if GetProfessions and GetProfessionInfo then
+    local ok, a, b, c, d, e = pcall(GetProfessions)
+    for _, i in ipairs(ok and { a, b, c, d, e } or {}) do
+      local ok2, name, _, rank, max, _, _, sl = pcall(GetProfessionInfo, i)
+      if ok2 and (sl == line or name == want) then return rank, max end
+    end
+  end
+  if GetNumSkillLines and GetSkillLineInfo then
+    local okN, n = pcall(GetNumSkillLines)
+    for i = 1, (okN and n or 0) do
+      local ok, name, header, _, rank, _, _, max = pcall(GetSkillLineInfo, i)
+      if ok and not header and name == want then return rank, max end
+    end
+  end
+end
+
+-- ------------------------------------------------------------------ the index
+local built
+local byService = {}        -- service id -> { [npc] = true / "maybe" }
+local subs = {}             -- lower title -> { label, ids = {} }
+local names                 -- { lower name, npc }  (built on the first search that needs it)
+local profs = {}            -- skill line -> { npc ids }
+local foodV, drinkV = {}, {}
+
+-- whose ground a point is on, from ForeverDB's zone outlines and area table (area[id][5]: 2 = Alliance,
+-- 4 = Horde, 0 = nobody's): true = yours, false = the other side's, nil = contested / not known
+local SIDE = { A = 2, H = 4 }
+local function sideOf(pt)
+  if pt.side ~= nil then return pt.side or nil end
+  pt.side = false
+  local area = D.db.area
+  if not (area and D.ZoneAt) then return nil end
+  local function mask(id) local a = id and id ~= 0 and area[id]; return a and a[5] or 0 end
+  local ok, z = pcall(D.ZoneAt, D, pt.i, pt.x, pt.y)
+  local ok2, sz = pcall(D.SubZoneAt, D, pt.i, pt.x, pt.y)
+  local m = (ok2 and mask(sz) ~= 0 and mask(sz)) or (ok and mask(z)) or 0
+  if m == 0 then return nil end
+  pt.side = (m == SIDE[I.player.faction]) and "mine" or "theirs"
+  return pt.side
+end
+C.SideOf = sideOf
+local function mine(id)
+  local f = D:Faction(id)
+  if f == nil then return true, false end         -- not known: allowed, but not sure (see npcCands)
+  return f:find(I.player.faction, 1, true) ~= nil, true
+end
+
+-- what a vendor sells, from ForeverDB (vend: per item its vendors; vendx: a vendor's recorded list)
+local stock
+local function stockOf(npc)
+  if not stock then
+    stock = {}
+    for item, list in pairs(D.db.vend or {}) do
+      for _, v in ipairs(list) do
+        local t = stock[v]
+        if not t then t = {}; stock[v] = t end
+        t[#t + 1] = item
+      end
+    end
+    for v, list in pairs(D.db.vendx or {}) do
+      local t = stock[v] or {}
+      stock[v] = t
+      local have = {}
+      for _, it in ipairs(t) do have[it] = true end
+      for item in pairs(list) do if type(item) == "number" and not have[item] then t[#t + 1] = item end end
+    end
+  end
+  return stock[npc]
+end
+C.StockOf = stockOf
+-- what one of an item costs at a vendor, and the stack it's sold in: seen by you (EyeKneedDB.price) >
+-- ForeverDB vendx / vp (seen by players: vp[npc][item] = { copper, stack }) > the item's list price
+-- (iprice, only when ForeverDB_Full happens to be loaded). nil = not known yet.
+function C.Price(npc, item)
+  local DB = D.db
+  local own = I.db.price and I.db.price[npc] and I.db.price[npc][item]
+  if own then return own[1], own[2] end
+  local x = DB.vendx and DB.vendx[npc] and DB.vendx[npc][item]
+  if x and x.p then return x.p, x.s end
+  local v = DB.vp and DB.vp[npc] and DB.vp[npc][item]
+  if v and v[1] then return v[1], v[2] end
+  local full = _G.ForeverDBFull and _G.ForeverDBFull.iprice or DB.iprice
+  local ip = full and full[item]
+  if ip and ip[1] and ip[1] > 0 then return ip[1], nil, true end
+end
+-- is this NPC one of a service's ("repair", "food", "inn", "stable", "class", "bank", "auction")?
+function C.Is(service, npc) C:Build(); return byService[service] ~= nil and byService[service][npc] ~= nil end
+-- an item's class, sub class and slot: ForeverDB's item row, else the game's own item table
+local INV = { INVTYPE_TABARD = 19, INVTYPE_BODY = 4, [""] = 0 }
+local function itemClass(id)
+  local t = D.db.item and D.db.item[id]
+  if t and t[5] then return t[5], t[6], t[7] end
+  local f = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  if f then
+    local ok, _, _, _, loc, _, class, sub = pcall(f, id)
+    if ok and class then return class, sub, INV[loc or ""] or 1 end
+  end
+end
+-- how many real weapons and pieces of armor he sells: the vendors who do are the ones who repair
+-- (not tabards and shirts, not fishing poles and tools, not flowers and other things held in the hand)
+local function gearCount(npc)
+  local n = 0
+  for _, item in ipairs(stockOf(npc) or {}) do
+    local class, sub, inv = itemClass(item)
+    if (class == 2 and sub ~= 20 and sub ~= 14) or (class == 4 and inv ~= 19 and inv ~= 4 and inv ~= 0 and inv ~= 23) then n = n + 1 end
+  end
+  return n
+end
+C.GearCount = gearCount
+local function junk(name, sub)
+  local s = (name .. " " .. (sub or "")):lower()
+  return s:find("[", 1, true) or s:find("^zz") or s:find("*temp*", 1, true) or s:find("<temp>", 1, true)
+    or s:find("%f[%a]ptr%f[%A]") or s:find("%f[%a]test%f[%A]") or s:find("%f[%a]nyi%f[%A]")
+    or s:find("(old)", 1, true) or s:find("unused", 1, true) or s:find("%(only gm") or false
+end
+
+local REPAIR_WORDS = { "repair", "armor", "weapon", "smith", "blade", "axe ", "bow ", "bowyer", "fletcher",
+  "gun", "staff", "staves", "mace", "sword", "dagger", "shield" }
+local SELLER_WORDS = { "merchant", "vendor", "supplies", "smith", "armorer", "crafter", "quartermaster",
+  "dealer", "repair", "salesman", "peddler", "bowyer", "fletcher" }
+local function hasAny(s, words)
+  for _, w in ipairs(words) do if s:find(w, 1, true) then return true end end
+  return false
+end
+local function looksRepair(low)
+  if low:find("trainer", 1, true) or low:find("weapon master", 1, true) or low:find("wand", 1, true) then return false end
+  local first = low:match("^(%a+)")
+  if first == "journeyman" or first == "expert" or first == "artisan" or first == "master" then return false end
+  return hasAny(low, REPAIR_WORDS) and hasAny(low, SELLER_WORDS)
+end
+-- people who only stand there during a holiday or the fair (ForeverDB has no event spawns yet): never
+-- the answer to "nearest ...", still found by name / title
+local EVENT_WORDS = { "treats", "smokywood", "holiday", "darkmoon", "festival", "fireworks", "lunar", "winter veil",
+  "brewfest", "midsummer", "harvest", "noblegarden", "hallow", "love is", "children's week", "redemption" }
+local FOOD_WORDS = { "food", "baker", "bread", "butcher", "meat", "fruit", "mushroom", "fungus", "grocer",
+  "pie ", "cheese", "ice cream", "fishmonger", "fish merchant", "fish vendor", "cook" }
+local DRINK_WORDS = { "drink", "bartender", "wine", "beverage", "barmaid" }
+
+local TRADE_WORDS = { "trade good", "trade suppl", "tradesman", "tradeswoman" }
+local AMMO_WORDS = { "ammunition", "bowyer", "fletch", "gunsmith" }
+-- the arrows and bullets vendors sell (their ForeverDB rows carry no item class)
+local AMMO = { arrow = { 2512, 2515, 3030, 11285, 19316 }, bullet = { 2516, 2519, 3033, 11284, 19317 } }
+-- classes that shoot a bow, a gun or a crossbow
+C.AMMO_CLASS = { HUNTER = true, WARRIOR = true, ROGUE = true }
+
+function C:Build()
+  if built then return true end
+  if not D:Load() then return false end
+  built = true
+  local DB = D.db
+  local spf = DB.spf or {}
+  local learnedRep, learnedSell = I.db.repair or {}, I.db.sells or {}
+  for _, k in ipairs({ "repair", "food", "inn", "stable", "class", "bank", "auction", "trade", "ammo" }) do byService[k] = {} end
+  -- who sells arrows / bullets: the vendor ammunition (ForeverDB's vendor lists hold 30 vendors an
+  -- item, so every kind is looked at) and any item of the Projectile class; plus the recorded lists
+  local arrowV, bulletV = {}, {}
+  C.ARROWS, C.BULLETS = {}, {}
+  for _, it in ipairs(AMMO.arrow) do C.ARROWS[it] = true end
+  for _, it in ipairs(AMMO.bullet) do C.BULLETS[it] = true end
+  for it, row in pairs(DB.item or {}) do
+    if row[5] == 6 then
+      if row[6] == 2 then C.ARROWS[it] = true elseif row[6] == 3 then C.BULLETS[it] = true end
+    end
+  end
+  for it in pairs(C.ARROWS) do for _, v in ipairs(DB.vend and DB.vend[it] or {}) do arrowV[v] = true end end
+  for it in pairs(C.BULLETS) do for _, v in ipairs(DB.vend and DB.vend[it] or {}) do bulletV[v] = true end end
+  for v, l in pairs(DB.vendx or {}) do
+    for it in pairs(l) do
+      if C.ARROWS[it] then arrowV[v] = true elseif C.BULLETS[it] then bulletV[v] = true end
+    end
+  end
+  for _, id in ipairs(spf.Food or {}) do for _, v in ipairs(DB.vend and DB.vend[id] or {}) do foodV[v] = true end end
+  for _, id in ipairs(spf.Drink or {}) do for _, v in ipairs(DB.vend and DB.vend[id] or {}) do drinkV[v] = true end end
+  local classSub = (I.player.className or ""):lower() .. " trainer"
+  local profT = spf.ProfessionTrainers or {}
+  for id, n in pairs(DB.npc) do
+    local name, sub = n[1], n[2]
+    if name and (sub or learnedRep[id] or learnedSell[id] or foodV[id] or drinkV[id] or stockOf(id)
+      or (DB.nsvc and DB.nsvc[id]) or (DB.fvend and DB.fvend[id])) and mine(id) and not junk(name, sub) then
+      local low = (sub or ""):lower()
+      if sub and not profT[id] then
+        local g = subs[low]
+        if not g then g = { label = sub, ids = {} }; subs[low] = g end
+        g.ids[#g.ids + 1] = id
+      end
+      -- ForeverDB's own word on what he does (nsvc: v vendor, r repairs, i innkeeper, t trainer, b banker,
+      -- a auctioneer, s stable master, f flight master) and whether he's only there during a game event
+      -- (nevent). NPCs the server databases don't have (WoW Forever's new ones) have no nsvc entry: for
+      -- those only, his stock and his title decide, marked "likely".
+      local svc = DB.nsvc and DB.nsvc[id]
+      local known = type(svc) == "string"
+      local function does(letter) return known and svc:find(letter, 1, true) ~= nil end
+      -- (WoW Forever's own copies of the holiday vendors aren't in nevent: those by their title)
+      local event = (DB.nevent and DB.nevent[id] ~= nil) or hasAny(low, EVENT_WORDS)
+      -- repairs: seen in game > ForeverDB nsvc > (no entry) stock / title
+      if learnedRep[id] == true then byService.repair[id] = true
+      elseif learnedRep[id] == nil and not event then
+        if known then
+          if does("r") then byService.repair[id] = true end
+        elseif not profT[id] and not low:find("trainer", 1, true) then
+          local gear = gearCount(id)
+          if gear >= 2 then byService.repair[id] = "stock"
+          elseif looksRepair(low) then byService.repair[id] = "maybe" end
+        end
+      end
+      -- food and drink: seen in game > ForeverDB fvend (every vendor of a food / drink item) > (when the
+      -- database has no fvend, or no entry for him at all) the capped vendor lists and his title
+      local ls = learnedSell[id]
+      local fv = DB.fvend and DB.fvend[id]
+      local food, drink, general
+      if ls then food, drink = ls.food, ls.drink
+      elseif fv then food, drink = fv:find("f", 1, true) ~= nil, fv:find("d", 1, true) ~= nil
+      elseif not (DB.fvend and known) then
+        food = foodV[id] or low == "innkeeper" or hasAny(low, FOOD_WORDS)
+        drink = drinkV[id] or low == "innkeeper" or hasAny(low, DRINK_WORDS)
+        general = low:find("general goods", 1, true) or low:find("general supplies", 1, true)
+        if DB.fvend and (food or drink) then general, food, drink = true, nil, nil end   -- (by title only: not sure)
+      end
+      if event and not ls then food, drink, general = nil, nil, nil end
+      if food or drink then byService.food[id] = { food = food and true or nil, drink = drink and true or nil }
+      elseif general then byService.food[id] = { maybe = true } end
+      if not event then
+        -- trade goods (thread, flux, vials, dyes ...): by title; ammunition: by stock, else by title
+        if hasAny(low, TRADE_WORDS) then byService.trade[id] = true end
+        if arrowV[id] or bulletV[id] then byService.ammo[id] = { arrow = arrowV[id], bullet = bulletV[id] }
+        elseif hasAny(low, AMMO_WORDS) then byService.ammo[id] = { maybe = true } end
+        if does("i") or (not known and low == "innkeeper") then byService.inn[id] = true end
+        if does("s") or (not known and (low == "stable master" or low:find("^stablemaster"))) then byService.stable[id] = true end
+        if does("b") or (not known and low == "banker") then byService.bank[id] = true end
+        if does("a") or (not known and low == "auctioneer") then byService.auction[id] = true end
+      end
+      if low == classSub then byService.class[id] = true end
+    end
+  end
+  local portal = spf.PortalTrainers or {}
+  for id, cls in pairs(spf.ClassTrainers or {}) do
+    local n = DB.npc[id]
+    if cls == I.player.classID and n and not portal[id] and mine(id) and not junk(n[1], n[2]) then byService.class[id] = true end
+  end
+  for id in pairs(portal) do byService.class[id] = nil end
+  for id, line in pairs(profT) do
+    local n = DB.npc[id]
+    if n and mine(id) and not junk(n[1], n[2]) then
+      profs[line] = profs[line] or {}
+      table.insert(profs[line], id)
+    end
+  end
+  for line, prof in pairs(C.SKILLS) do
+    local low = prof:lower() .. " trainer"
+    local g = subs[low]
+    if g then
+      profs[line] = profs[line] or {}
+      for _, id in ipairs(g.ids) do table.insert(profs[line], id) end
+      subs[low] = nil
+    end
+  end
+  return true
+end
+-- what EyeKneed learned in game changed: build again next time
+function C:Forget() built = nil; byService = {}; subs = {}; profs = {}; foodV, drinkV = {}, {}; names = nil; C.queries = nil; C.mail = nil end
+
+-- ------------------------------------------------------------------ candidates
+local MAXC = 12
+-- the nearest spot of each npc in `ids` (a list, or a set with a value per npc)
+local function npcCands(ids, here, each)
+  local out = {}
+  local function add(id, v)
+    local n = D:NPC(id)
+    if not n then return end
+    local pts = D:Points("c" .. id)
+    if #pts == 0 then return end
+    local best, bd
+    if here then
+      for _, p in ipairs(pts) do
+        if p.i == here.i then
+          local d = D.Dist(here, p)
+          if not bd or d < bd then best, bd = p, d end
+        end
+      end
+    end
+    local _, sureFaction = mine(id)
+    local pt = best or pts[1]
+    if not sureFaction then
+      -- ForeverDB has no side for him: the ground he stands on says (a town of the other side = not for you)
+      local side = sideOf(pt)
+      if side == "theirs" then return end
+      if side == "mine" then sureFaction = true end
+    end
+    local c = { key = "c" .. id, id = id, name = n[1], sub = n[2], pt = pt, dist = bd,
+      far = best == nil, sure = sureFaction, tags = {}, lines = {} }
+    -- only there during a game event (ForeverDB nevent / gevent): said, and ranked after the others
+    local ev = D.db.nevent and D.db.nevent[id]
+    if ev then
+      local name = D.db.gevent and D.db.gevent[ev[1]]
+      c.tags[#c.tags + 1] = "only during " .. (name or "an event")
+      c.down = true
+    end
+    if each and each(c, v, id) == false then return end
+    out[#out + 1] = c
+  end
+  if #ids > 0 then for _, id in ipairs(ids) do add(id, true) end
+  else for id, v in pairs(ids) do add(id, v) end end
+  return out
+end
+-- nearest first; the ones you can't walk to (other continent, an island) after, by travel time
+local function sortCands(list, here)
+  for _, c in ipairs(list) do
+    -- (how long the trip there takes is only worked out for the ones the list shows: Menu.lua)
+    if c.far or (here and not D.CanWalk(here, c.pt)) then c.far = true end
+    c.rank = (c.far and (1e6 + (c.dist or 5e5))) or (c.dist or 9e5)
+    if c.sure == false then c.rank = c.rank + 150 end       -- a little way back: not confirmed
+    if c.rankAdd then c.rank = c.rank + c.rankAdd end
+    if c.down then c.rank = c.rank + 1e5 end
+  end
+  table.sort(list, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end return a.name < b.name end)
+  for k = #list, MAXC + 1, -1 do list[k] = nil end
+  return list
+end
+C.NpcCands, C.SortCands = npcCands, sortCands
+
+-- ------------------------------------------------------------------ the quick ones
+local function q(id, label, icon, find, extra)
+  local t = extra or {}
+  t.id, t.label, t.icon, t.find = id, label, icon, find
+  return t
+end
+
+local function findRepair(here)
+  return sortCands(npcCands(byService.repair, here, function(c, v)
+    if v == "maybe" then c.sure = false; c.tags[#c.tags + 1] = "likely repairs"
+    elseif v == "stock" then c.lines[#c.lines + 1] = "Sells weapons / armor (ForeverDB), so he repairs." end
+  end), here)
+end
+-- the best food / drink for your level a vendor has (ForeverDB: his stock, the items' required levels, prices)
+local foodSet, drinkSet
+local function bestFor(npc, set)
+  local lv = I.player.level or 1
+  local best, bl
+  for _, item in ipairs(stockOf(npc) or {}) do
+    if set[item] then
+      local t = D.db.item[item]
+      local need = t and t[3] or 0
+      if need <= lv and (not bl or need > bl) then best, bl = item, need end
+    end
+  end
+  if not best then return end
+  local price = C.Price(npc, best)
+  return (D.db.item[best][1] or "?") .. " (level " .. bl .. (price and (", " .. I.Money(price)) or "") .. ")"
+end
+local function findFood(here)
+  if not foodSet then
+    foodSet, drinkSet = {}, {}
+    for _, it in ipairs((D.db.spf or {}).Food or {}) do foodSet[it] = true end
+    for _, it in ipairs((D.db.spf or {}).Drink or {}) do drinkSet[it] = true end
+  end
+  local list = sortCands(npcCands(byService.food, here, function(c, v)
+    if v.maybe then c.sure = false; c.tags[#c.tags + 1] = "may sell food"
+    elseif v.food and v.drink then c.tags[#c.tags + 1] = "food and drink"
+    elseif v.food then c.tags[#c.tags + 1] = "food"
+    else c.tags[#c.tags + 1] = "drink" end
+  end), here)
+  for _, c in ipairs(list) do
+    local f, d = bestFor(c.id, foodSet), bestFor(c.id, drinkSet)
+    if f then c.lines[#c.lines + 1] = "Food for your level: " .. f end
+    if d then c.lines[#c.lines + 1] = "Drink for your level: " .. d end
+  end
+  return list
+end
+local function findAmmo(here)
+  local list = sortCands(npcCands(byService.ammo, here, function(c, v)
+    if v.maybe then c.sure = false; c.tags[#c.tags + 1] = "may sell ammunition"
+    elseif v.arrow and v.bullet then c.tags[#c.tags + 1] = "arrows and bullets"
+    elseif v.arrow then c.tags[#c.tags + 1] = "arrows"
+    else c.tags[#c.tags + 1] = "bullets" end
+  end), here)
+  for _, c in ipairs(list) do
+    local a, b = bestFor(c.id, C.ARROWS), bestFor(c.id, C.BULLETS)
+    if a then c.lines[#c.lines + 1] = "Arrows for your level: " .. a end
+    if b then c.lines[#c.lines + 1] = "Bullets for your level: " .. b end
+  end
+  return list
+end
+local function findClass(here)
+  local caps = (D.db.spf or {}).ClassTrainerCaps or {}
+  local lv = I.player.level or 1
+  return sortCands(npcCands(byService.class, here, function(c, _, id)
+    local cap = caps[id]
+    if cap and cap < 60 then
+      c.tags[#c.tags + 1] = "teaches up to level " .. cap
+      if cap < lv then c.down = true; c.sure = false end   -- nothing new for you there
+    end
+  end), here)
+end
+local function findFlight(here)
+  local out = {}
+  local TR = I.Travel
+  for _, n in ipairs(TR:Nodes()) do
+    if TR.Mine(n) then
+      local pt = TR.MasterPoint(n)
+      local c = { key = "taxi" .. n.id, name = n.name, sub = "Flight master", pt = pt, node = n,
+        dist = here and here.i == pt.i and D.Dist(here, pt) or nil, sure = true, tags = {}, lines = {} }
+      c.far = c.dist == nil
+      if not TR:Known(n.id) then c.tags[#c.tags + 1] = "you don't have this flight path yet" end
+      -- (the flight master standing there, to light up)
+      if pt.npc then c.id = pt.npc; c.npcName = pt.npcName end
+      out[#out + 1] = c
+    end
+  end
+  return sortCands(out, here)
+end
+local function findMail(here)
+  if not C.mail then
+    C.mail = {}
+    -- whose town a mailbox is in: the nearest innkeeper / banker / stable master of a known side
+    local anchors = {}
+    for _, k in ipairs({ "inn", "bank", "stable" }) do
+      for id in pairs(byService[k]) do
+        for _, p in ipairs(D:Points("c" .. id)) do anchors[#anchors + 1] = p end
+      end
+    end
+    for _, mb in pairs((D.db.spf or {}).Mailboxes or {}) do
+      local p = { i = mb.map, x = mb.x, y = mb.y }
+      -- ForeverDB mside: "a" / "h" = that side's, "" = neutral (Booty Bay, Gadgetzan ...): anyone's
+      local ms = D.db.mside and D.db.mside[mb.id]
+      -- (older database: your side's ground = yours; contested ground = one next to your side's people)
+      local side = ms == nil and sideOf(p)
+      if ms ~= nil then
+        if ms == "" or ms == I.player.faction:lower() then C.mail[#C.mail + 1] = { pt = p, obj = mb.id } end
+      elseif side == "mine" then C.mail[#C.mail + 1] = { pt = p, obj = mb.id }
+      elseif side == nil then
+        local _, d = D.Nearest(p, anchors)
+        if d < 300 then C.mail[#C.mail + 1] = { pt = p, obj = mb.id } end
+      end
+    end
+  end
+  local out = {}
+  for _, m in ipairs(C.mail) do
+    if not here or m.pt.i == here.i then
+      out[#out + 1] = { key = "o" .. tostring(m.obj), name = "Mailbox", sub = D:ZoneName(m.pt), pt = m.pt,
+        dist = here and D.Dist(here, m.pt) or nil, sure = true, tags = {}, lines = {} }
+    end
+  end
+  return sortCands(out, here)
+end
+
+-- who stands near a point: how many NPCs that are only the Alliance's, only the Horde's, and both sides'
+-- (ForeverDB nfac + spawns, indexed once in 200-yard squares)
+local grid
+function C.Company(pt, r)
+  if not grid then
+    grid = {}
+    for id, f in pairs(D.db.nfac or {}) do
+      local mineToo = f        -- "A", "H" or "AH"
+      for _, p in ipairs(D:Points("c" .. id)) do
+        local k = p.i .. ":" .. math.floor(p.x / 200) .. ":" .. math.floor(p.y / 200)
+        local t = grid[k]
+        if not t then t = {}; grid[k] = t end
+        t[#t + 1] = { p.x, p.y, mineToo }
+      end
+    end
+  end
+  local onlyA, onlyH, both = 0, 0, 0
+  local cx, cy = math.floor(pt.x / 200), math.floor(pt.y / 200)
+  local reach = math.ceil(r / 200)
+  for ix = cx - reach, cx + reach do
+    for iy = cy - reach, cy + reach do
+      for _, e in ipairs(grid[pt.i .. ":" .. ix .. ":" .. iy] or {}) do
+        local dx, dy = e[1] - pt.x, e[2] - pt.y
+        if dx * dx + dy * dy <= r * r then
+          if e[3] == "A" then onlyA = onlyA + 1 elseif e[3] == "H" then onlyH = onlyH + 1 else both = both + 1 end
+        end
+      end
+    end
+  end
+  return onlyA, onlyH, both
+end
+-- the two sides' crests, for "Safe for: ..." lines
+local CREST = {
+  A = "|TInterface\\FriendsFrame\\PlusManz-Alliance:14:14|t",
+  H = "|TInterface\\FriendsFrame\\PlusManz-Horde:14:14|t",
+}
+C.CREST = CREST
+
+-- anvils and forges: the objects ForeverDB lists under the spell focus of that name (sfocus / sfobj -
+-- what the game itself checks for blacksmithing and smelting), with their spots; not the ones on the
+-- other side's ground. One per spot (a smithy often has several within a few steps).
+local focusSpots = {}
+local function findFocus(kind)
+  return function(here)
+    local spots = focusSpots[kind]
+    if not spots then
+      spots = {}
+      focusSpots[kind] = spots
+      for f, fname in pairs(D.db.sfocus or {}) do
+        if type(fname) == "string" and fname:lower() == kind then
+          for _, o in ipairs(D.db.sfobj and D.db.sfobj[f] or {}) do
+            local ob = D.db.obj and D.db.obj[o]
+            local name = (type(ob) == "table" and ob[1]) or (type(ob) == "string" and ob) or (kind:gsub("^%l", string.upper))
+            for _, p in ipairs(D:Points("o" .. o)) do
+              local dup
+              for _, w in ipairs(spots) do
+                if w.pt.i == p.i and math.abs(w.pt.x - p.x) < 25 and math.abs(w.pt.y - p.y) < 25 then dup = true break end
+              end
+              if not dup then spots[#spots + 1] = { pt = p, obj = o, name = name } end
+            end
+          end
+        end
+      end
+    end
+    -- the nearest ones first (on your continent when there are any), the side checked only for those
+    local near = {}
+    for _, w in ipairs(spots) do
+      local d = here and here.i == w.pt.i and D.Dist(here, w.pt) or nil
+      near[#near + 1] = { w, d or 9e9 }
+    end
+    table.sort(near, function(x, y) return x[2] < y[2] end)
+    local out = {}
+    for _, e in ipairs(near) do
+      local w = e[1]
+      if w.side == nil then w.side = sideOf(w.pt) or false end
+      if w.side ~= "theirs" then
+        local c = { key = "o" .. w.obj, name = w.name, sub = D:ZoneName(w.pt), pt = w.pt,
+          dist = e[2] < 9e9 and e[2] or nil, sure = true, tags = {}, lines = {} }
+        c.far = c.dist == nil
+        out[#out + 1] = c
+        if #out >= 40 then break end
+      end
+    end
+    return sortCands(out, here)
+  end
+end
+
+-- lockpicking practice (rogues): the boxes you can pick again and again. ForeverDB has their spots but
+-- not what a lock needs (`oskill` is empty), so the skill each one needs is the classic one, by object
+-- id; a lock gives skill-ups for about 100 points above that. The notes are the user's guide (2026-12-06).
+local LOCKBOX = {
+  [178244] = 1, [178245] = 1, [178246] = 1,                    -- Practice Lockbox (Alther's Mill, Redridge)
+  [123330] = 1, [123331] = 1, [123332] = 1, [123333] = 1,      -- Buccaneer's Strongbox (the ship south of Ratchet)
+  [179486] = 70, [179487] = 70,                                -- Battered (Wetlands) / Waterlogged (Redridge)
+  [179488] = 110, [179489] = 110,                              -- Battered (Hillsbrad, Wetlands) / Waterlogged (Zoram Strand)
+  [179490] = 150, [179491] = 150,                              -- Battered (Angor Fortress) / Waterlogged (Desolace)
+  [179492] = 175, [179493] = 175,                              -- Dented (Angor Fortress) / Mossy (Swamp of Sorrows)
+  [179496] = 200,                                              -- Dented (Lost Rigger Cove, the Slag Pit's lower level)
+  [179494] = 225, [179497] = 225,                              -- Dented (the Slag Pit) / Mossy (Azshara)
+  [179498] = 250,                                              -- Scarlet (Tyr's Hand)
+}
+local LOCK_NOTE = {
+  [123330] = "Leave The Jewel of the Southsea chest at the bottom of the ship alone at low level: it calls an elite.",
+  [179492] = "Level 38-42 elites patrol the lower rooms.",
+  [179498] = "Packed with level 55+ elites: Distract, Sap and Vanish.",
+}
+LOCK_NOTE[123331], LOCK_NOTE[123332], LOCK_NOTE[123333] = LOCK_NOTE[123330], LOCK_NOTE[123330], LOCK_NOTE[123330]
+local LOCK_SPAN = 100
+-- your Lockpicking skill (nil when the game doesn't say)
+function C.Lockpicking()
+  if GetNumSkillLines and GetSkillLineInfo then
+    local okN, n = pcall(GetNumSkillLines)
+    for i = 1, (okN and n or 0) do
+      local ok, name, header, _, rank, _, _, max = pcall(GetSkillLineInfo, i)
+      if ok and not header and type(name) == "string" and not I.Secret(name) and name:lower():find("lockpick", 1, true)
+        and type(rank) == "number" and not I.Secret(rank) then return rank, max end
+    end
+  end
+end
+function C.LockpickLines()
+  local skill, max = C.Lockpicking()
+  local out = {}
+  if skill then out[#out + 1] = ("Lockpicking: %d%s."):format(skill, max and (" / " .. max) or "") end
+  out[#out + 1] = "Boxes that still give you skill-ups come first, the nearest on top; then the ones you can't pick yet; then the ones too easy to teach you anything."
+  out[#out + 1] = "|cffb79f80What a lock needs is the classic number - WoW Forever's own isn't in ForeverDB yet.|r"
+  return out
+end
+local lockSpots
+local function findLockpick(here)
+  if not lockSpots then
+    lockSpots = {}
+    for obj, need in pairs(LOCKBOX) do
+      local ob = D.db.obj and D.db.obj[obj]
+      local name = (type(ob) == "table" and ob[1]) or (type(ob) == "string" and ob) or "Lockbox"
+      for _, p in ipairs(D:Points("o" .. obj)) do
+        -- one spot for the boxes of one kind that stand together (a camp, a shore, a deck)
+        local spot
+        for _, sp in ipairs(lockSpots) do
+          if sp.need == need and sp.name == name and sp.pts[1].i == p.i and D.Dist(sp.pts[1], p) < 400 then spot = sp break end
+        end
+        if not spot then spot = { need = need, name = name, obj = obj, pts = {} }; lockSpots[#lockSpots + 1] = spot end
+        spot.pts[#spot.pts + 1] = p
+      end
+    end
+  end
+  local skill = C.Lockpicking()
+  local out = {}
+  for _, sp in ipairs(lockSpots) do
+    -- (the box of the spot nearest you)
+    local pt, bd = sp.pts[1], nil
+    if here then
+      for _, p in ipairs(sp.pts) do
+        if p.i == here.i then
+          local d = D.Dist(here, p)
+          if not bd or d < bd then pt, bd = p, d end
+        end
+      end
+    end
+    if sideOf(pt) ~= "theirs" then
+      local c = { key = "o" .. sp.obj, name = sp.name, sub = D:ZoneName(pt), pt = pt, dist = bd, sure = true, tags = {}, lines = {} }
+      c.far = bd == nil
+      local top = sp.need + LOCK_SPAN
+      if not skill then
+        c.tags[#c.tags + 1] = "skill " .. sp.need .. "-" .. top
+      elseif skill < sp.need then
+        c.rankAdd = 30000 + (sp.need - skill) * 100
+        c.tags[#c.tags + 1] = "|cffff6152needs " .. sp.need .. "|r"
+      elseif skill >= top then
+        c.rankAdd = 60000
+        c.tags[#c.tags + 1] = "too easy now"
+      else
+        c.tags[#c.tags + 1] = "|cff7fdc5askill-ups to " .. top .. "|r"
+      end
+      c.note = (#sp.pts) .. (#sp.pts == 1 and " box" or " boxes") .. "  -  needs " .. sp.need
+      if LOCK_NOTE[sp.obj] then c.lines[#c.lines + 1] = LOCK_NOTE[sp.obj] end
+      out[#out + 1] = c
+    end
+  end
+  return sortCands(out, here)
+end
+
+-- moonwells: ForeverDB's objects called "... Moonwell" (obj + their spawns); the corrupted ones and
+-- the invisible spell markers aren't wells you can use
+local wells
+local function findMoonwell(here)
+  if not wells then
+    wells = {}
+    -- (the objects that count as a moonwell for spells - ForeverDB sfocus / sfobj - whatever they're called)
+    local isWell = {}
+    for f, fname in pairs(D.db.sfocus or {}) do
+      if type(fname) == "string" and fname:lower() == "moonwell" then
+        for _, o in ipairs(D.db.sfobj and D.db.sfobj[f] or {}) do isWell[o] = true end
+      end
+    end
+    for id, o in pairs(D.db.obj or {}) do
+      local name = type(o) == "table" and o[1] or o
+      local low = type(name) == "string" and name:lower() or ""
+      if isWell[id] and not low:find("moonwell", 1, true) and low ~= "" then low = low .. " moonwell" end
+      if low:find("moonwell", 1, true) and not (low:find("focus", 1, true) or low:find("corrupt", 1, true)
+        or low:find("dnd", 1, true) or low:find("vile", 1, true)) then
+        for _, p in ipairs(D:Points("o" .. id)) do
+          -- (one well is often several objects on the same spot: once)
+          local dup
+          for _, w in ipairs(wells) do
+            if w.pt.i == p.i and D.Dist(w.pt, p) < 40 then
+              dup = true
+              if #name > #w.name then w.name, w.obj = name, id end      -- "Ashenvale Moonwell" over "Moonwell"
+              break
+            end
+          end
+          if not dup then wells[#wells + 1] = { pt = p, obj = id, name = name } end
+        end
+      end
+    end
+  end
+  -- one per zone: the SAFEST one there for your side - fewest of the other side's people (guards,
+  -- townsfolk: ForeverDB nfac + spawns) within 150 yd, then the most of your own, then the nearest
+  local me = I.player.faction
+  local out, byZone = {}, {}
+  for _, w in ipairs(wells) do
+    if w.safeA == nil then
+      local onlyA, onlyH, both = C.Company(w.pt, 150)
+      -- whose ground it stands on (nil = contested / nobody's)
+      local side = sideOf(w.pt)
+      local owner = side and ((side == "mine") == (me == "A") and "A" or "H") or nil
+      w.safeA = onlyH == 0 and owner ~= "H"
+      w.safeH = onlyA == 0 and owner ~= "A"
+      w.nA, w.nH, w.nBoth = onlyA, onlyH, both
+    end
+    local safe = (me == "A" and w.safeA) or (me == "H" and w.safeH) or false
+    local foes = me == "A" and w.nH or w.nA
+    local friends = (me == "A" and w.nA or w.nH) + w.nBoth
+    local c = { key = "o" .. w.obj, name = w.name, sub = D:ZoneName(w.pt), pt = w.pt,
+      dist = here and here.i == w.pt.i and D.Dist(here, w.pt) or nil, sure = true, tags = {}, lines = {},
+      foes = foes, friends = friends }
+    c.far = c.dist == nil
+    -- "Safe for: <crest><crest>" - the sides with none of the other side's people within 150 yd and
+    -- not on the other side's ground
+    local crests = (w.safeA and CREST.A or "") .. (w.safeH and CREST.H or "")
+    c.note = "Safe for: " .. (crests ~= "" and crests or "|cffff6152nobody|r")
+    c.noteInRoot = true
+    -- (the ones that aren't safe for you after every safe one, however near)
+    c.rankAdd = safe and 0 or 20000
+    local k = (c.sub or "?") .. ":" .. w.pt.i
+    local e = byZone[k]
+    local function better(x, y)
+      local dx, dy = (x.rankAdd > 0) and 1 or 0, (y.rankAdd > 0) and 1 or 0
+      if dx ~= dy then return dx < dy end
+      if x.foes ~= y.foes then return x.foes < y.foes end
+      if x.friends ~= y.friends then return x.friends > y.friends end
+      return (x.dist or 9e9) < (y.dist or 9e9)
+    end
+    if not e then
+      byZone[k] = c
+      out[#out + 1] = c
+    elseif better(c, e) then
+      for f in pairs(e) do e[f] = nil end
+      for f, v in pairs(c) do e[f] = v end
+    end
+  end
+  return sortCands(out, here)
+end
+
+-- ------------------------------------------------------------------ profession trainers
+-- is this trainer service the rank itself ("Expert Leatherworker", or "Leatherworking" with "Expert"
+-- under it) and not a recipe?  -> rank 1-4
+local function rankOfService(text, line)
+  local prof = (C.SKILLS[line] or ""):lower():sub(1, 3)
+  if prof == "" or not text:find(prof, 1, true) then return end
+  for r, R in ipairs(C.RANKS) do
+    if text:find(R.name:lower(), 1, true) then return r end
+  end
+end
+C.RankOfService = rankOfService
+-- what a rank costs according to ForeverDB's recorded trainer lists (trn: [npc] = { [service] = { copper, level } })
+local dbCost
+function C.DbRankCost(line, r)
+  if not dbCost then
+    dbCost = {}
+    local profT = (D.db.spf or {}).ProfessionTrainers or {}
+    for npc, ranks in pairs(D.db.ptrn or {}) do
+      local l = profT[npc]
+      for rr, v in pairs(l and type(ranks) == "table" and ranks or {}) do
+        if type(v) == "table" and tonumber(v[1]) and v[1] > 0 then dbCost[l] = dbCost[l] or {}; dbCost[l][rr] = v[1] end
+      end
+    end
+    for npc, list in pairs(D.db.trn or {}) do
+      local l = profT[npc]
+      if l and type(list) == "table" then
+        for name, v in pairs(list) do
+          local rr = type(name) == "string" and rankOfService(name:lower(), l)
+          if rr and type(v) == "table" and tonumber(v[1]) and v[1] > 0 then
+            dbCost[l] = dbCost[l] or {}
+            dbCost[l][rr] = v[1]
+          end
+        end
+      end
+    end
+  end
+  return dbCost[line] and dbCost[line][r]
+end
+-- your class trainer: what's new for you around your level, where ForeverDB has the trainer's list
+local function classLines()
+  local list = D.db.train and D.db.train[I.player.class]
+  local lv = I.player.level or 1
+  local lines = {}
+  if type(list) ~= "table" then return lines end
+  local names, total = {}, 0
+  for name, v in pairs(list) do
+    local need = type(v) == "table" and tonumber(v[2])
+    if need and need <= lv and need >= lv - 1 and tonumber(v[1]) then
+      names[#names + 1] = name .. " (" .. I.Money(v[1]) .. ")"
+      total = total + v[1]
+    end
+  end
+  if #names > 0 then
+    table.sort(names)
+    lines[#lines + 1] = "New at level " .. lv .. ": " .. table.concat(names, ", ")
+    lines[#lines + 1] = "All of it: " .. I.Money(total) .. " (before any reputation discount)"
+  end
+  return lines
+end
+-- what a rank needs and costs in ForeverDB (ptrn), over all its trainers: skill, level, lowest price
+local dbRank
+local function dbRankInfo(line, r)
+  if not dbRank then
+    dbRank = {}
+    local profT = (D.db.spf or {}).ProfessionTrainers or {}
+    for npc, ranks in pairs(D.db.ptrn or {}) do
+      local l = profT[npc]
+      for rr, e in pairs(l and type(ranks) == "table" and ranks or {}) do
+        if type(e) == "table" then
+          local k = l * 10 + rr
+          local t = dbRank[k] or {}
+          dbRank[k] = t
+          if (e[1] or 0) > 0 and (not t.cost or e[1] < t.cost) then t.cost = e[1] end
+          if e[2] and (not t.skill or e[2] < t.skill) then t.skill = e[2] end
+          if e[3] and (not t.level or e[3] < t.level) then t.level = e[3] end
+        end
+      end
+    end
+  end
+  return dbRank[line * 10 + r]
+end
+C.RankInfo = dbRankInfo
+C.IsGather = function(line) return GATHER[line] == true end
+local function rankLines(line, r)
+  local R = C.RANKS[r]
+  local prof = C.SKILLS[line]
+  local lines = {}
+  local info = dbRankInfo(line, r)
+  -- (the database's own numbers when it has them; else WoW Forever's general rank table)
+  if info and info.skill then R = { name = R.name, cap = R.cap, skill = info.skill, level = info.level or 0, glevel = info.level or 0 } end
+  local needLv = GATHER[line] and R.glevel or R.level
+  local lv = I.player.level or 1
+  local have, max = C.MySkill(line)
+  local okSkill = R.skill == 0 or (have and have >= R.skill)
+  local okLv = lv >= needLv
+  local function col(ok) return ok and "|cff7fdc5a" or "|cffff6152" end
+  local req = {}
+  if R.skill > 0 then req[#req + 1] = col(okSkill) .. prof .. " " .. R.skill .. "|r" end
+  if needLv > 0 then req[#req + 1] = col(okLv) .. "level " .. needLv .. "|r" end
+  lines[#lines + 1] = "Needs: " .. (#req > 0 and table.concat(req, ", ") or "nothing") .. "  (raises the cap to " .. R.cap .. ")"
+  if have then
+    local already = max and max >= R.cap
+    lines[#lines + 1] = already and ("You already have it (" .. have .. " / " .. max .. ").")
+      or ("You: " .. have .. " / " .. (max or "?")
+        .. ((R.skill > have) and (" - " .. (R.skill - have) .. " more points first") or ""))
+  elseif r > 1 then
+    lines[#lines + 1] = "You haven't learned " .. prof .. " yet (Apprentice comes first)."
+  end
+  local cost = (I.db.rankCost and I.db.rankCost[line] and I.db.rankCost[line][r]) or C.DbRankCost(line, r)
+  local seen = I.db.rankCost and I.db.rankCost[line] and I.db.rankCost[line][r]
+  lines[#lines + 1] = cost and ("Cost: " .. I.Money(cost) .. (seen and " (as you last saw it at a trainer)" or " (before any reputation discount)"))
+    or "Cost: not seen yet - EyeKneed notes it the first time you open one of these trainers."
+  if SECONDARY[line] and r >= 3 then
+    lines[#lines + 1] = "|cffb79f80Secondary professions may need a book or a quest for this rank.|r"
+  end
+  return lines, (okSkill and okLv)
+end
+local function findProf(line, r)
+  return function(here)
+    return sortCands(npcCands(profs[line] or {}, here, function(c, _, id)
+      if r then
+        local t = C.Teaches(id, line, r)
+        if t == false then return false end
+        if t == "maybe" then c.sure = false; c.tags[#c.tags + 1] = "may not teach " .. C.RANKS[r].name end
+        -- this trainer's own price and needs (ForeverDB ptrn: { copper, skill, level })
+        local e = D.db.ptrn and D.db.ptrn[id] and D.db.ptrn[id][r]
+        if type(e) == "table" then
+          if (e[1] or 0) > 0 then c.tags[#c.tags + 1] = I.Money(e[1]) end
+          local need = {}
+          if (e[2] or 0) > 0 then need[#need + 1] = C.SKILLS[line] .. " " .. e[2] end
+          if (e[3] or 0) > 0 then need[#need + 1] = "level " .. e[3] end
+          if #need > 0 then c.lines[#c.lines + 1] = "Needs " .. table.concat(need, ", ") end
+        end
+      end
+    end), here)
+  end
+end
+
+-- ------------------------------------------------------------------ vendor items
+local function findItem(item)
+  return function(here)
+    local DB = D.db
+    return sortCands(npcCands(DB.vend[item] or {}, here, function(c, _, id)
+      if not mine(id) then return false end
+      local x = DB.vendx and DB.vendx[id] and DB.vendx[id][item]
+      local p = C.Price(id, item)
+      if p then c.tags[#c.tags + 1] = I.Money(p) .. ((x and x.s and x.s > 1) and (" for " .. x.s) or "") end
+      for _, r in ipairs((x and x.r) or {}) do c.lines[#c.lines + 1] = r end
+    end), here)
+  end
+end
+
+-- ------------------------------------------------------------------ queries
+-- everything you can ask for by name (the six quick ones first)
+function C:Queries()
+  if C.queries then return C.queries end
+  if not C:Build() then return {} end
+  local list = {}
+  local cls = I.player.className or "Class"
+  list[#list + 1] = q("repair", "Repairs", C.ICONS.repair, findRepair, { quick = true, kw = "repair armor fix durability" })
+  list[#list + 1] = q("food", "Food & water", C.ICONS.food, findFood, { quick = true, kw = "food water drink eat vendor" })
+  list[#list + 1] = q("inn", "Innkeeper", C.ICONS.inn, function(here) return sortCands(npcCands(byService.inn, here), here) end,
+    { quick = true, kw = "inn innkeeper hearthstone home rest" })
+  list[#list + 1] = q("flight", "Flight master", C.ICONS.flight, findFlight, { quick = true, kw = "flight master path taxi wind rider gryphon bat hippogryph" })
+  list[#list + 1] = q("stable", "Stable master", C.ICONS.stable, function(here) return sortCands(npcCands(byService.stable, here), here) end,
+    { quick = true, kw = "stable stables pet hunter" })
+  list[#list + 1] = q("trade", "Trade goods", C.ICONS.trade, function(here) return sortCands(npcCands(byService.trade, here), here) end,
+    { quick = true, kw = "trade goods supplies tradesman thread flux vial dye salt reagent materials" })
+  -- (ammunition: in the list for the classes that shoot, in the hidden list for the others - C.NEED)
+  list[#list + 1] = q("ammo", "Ammunition", C.ICONS.ammo, findAmmo, { quick = true, kw = "ammunition ammo arrows bullets shot bowyer gunsmith fletcher" })
+  list[#list + 1] = q("class", cls .. " trainer", C.ICONS.class, findClass,
+    { quick = true, kw = "class trainer spells train " .. cls:lower(), info = classLines })
+  list[#list + 1] = q("anvil", "Anvil", C.ICONS.anvil, findFocus("anvil"), { quick = true, bare = true, kw = "anvil blacksmithing smith hammer craft" })
+  list[#list + 1] = q("forge", "Forge", C.ICONS.forge, findFocus("forge"), { quick = true, bare = true, kw = "forge smelting smelt ore bars mining" })
+  list[#list + 1] = q("moonwell", "Moonwell", C.ICONS.moonwell, findMoonwell, { quick = true, bare = true, kw = "moonwell moon well water phial" })
+  -- (lockpicking practice: rogues - C.NEED)
+  list[#list + 1] = q("lockpick", "Lockpick practice", ((D.db.spf or {}).ProfessionIcons and D.db.spf.ProfessionIcons[633]) or C.ICONS.lockpick, findLockpick,
+    { quick = true, skillRow = true, kw = "lockpick lockpicking practice lockbox footlocker strongbox pick lock rogue",
+      info = function() return C.LockpickLines() end })
+  list[#list + 1] = q("mail", "Mailbox", C.ICONS.mail, findMail, { kw = "mail mailbox post" })
+  list[#list + 1] = q("bank", "Banker", C.ICONS.bank, function(here) return sortCands(npcCands(byService.bank, here), here) end, { kw = "bank banker vault" })
+  list[#list + 1] = q("auction", "Auctioneer", C.ICONS.item, function(here) return sortCands(npcCands(byService.auction, here), here) end, { kw = "auction house ah auctioneer" })
+  -- profession trainers: any, and by rank
+  local icons = (D.db.spf or {}).ProfessionIcons or {}
+  for line, prof in pairs(C.SKILLS) do
+    if profs[line] then
+      local low = prof:lower()
+      list[#list + 1] = q("prof" .. line, prof .. " trainer", icons[line] or C.ICONS.trainer, findProf(line), { kw = low .. " trainer profession learn", prof = line })
+      for r, R in ipairs(C.RANKS) do
+        list[#list + 1] = q("prof" .. line .. "r" .. r, R.name .. " " .. prof .. " training", icons[line] or C.ICONS.trainer, findProf(line, r),
+          { kw = R.name:lower() .. " " .. low .. " trainer profession " .. (R.alias or ""), prof = line, rank = r,
+            info = function() return rankLines(line, r) end })
+      end
+    end
+  end
+  -- every other title in the game: "Reagent Vendor", "Weapon Master", "Guild Master" ...
+  for low, g in pairs(subs) do
+    if low ~= "innkeeper" and low ~= "stable master" and low ~= "banker" and low ~= "auctioneer"
+      and low ~= cls:lower() .. " trainer" then
+      -- (only the ones standing somewhere ForeverDB knows)
+      local ids = {}
+      for _, id in ipairs(g.ids) do
+        if D.db.spw["c" .. id] or (D.db.spm and D.db.spm["c" .. id]) then ids[#ids + 1] = id end
+      end
+      if #ids > 0 then
+      list[#list + 1] = q("sub:" .. low, g.label, (low:find("trainer", 1, true) and C.ICONS.trainer) or C.ICONS.vendor,
+        function(here) return sortCands(npcCands(ids, here), here) end, { kw = low, n = #ids })
+      end
+    end
+  end
+  C.queries = list
+  C.byId = {}
+  for _, e in ipairs(list) do e.low = e.label:lower(); C.byId[e.id] = e end
+  return list
+end
+-- the short list: the quick ones, then a row for each profession this character has (Professions.lua),
+-- then the anvil, the forge and the moonwell
+-- Rows that are only of use to some characters: shown by default when you can use them, otherwise
+-- kept in the hidden list (from where you can bring them out anyway).
+local function hasProf(...)
+  local P = I.Prof
+  if not (P and P.Of) then return false end
+  for _, line in ipairs({ ... }) do if P.Of(line) then return true end end
+  return false
+end
+C.NEED = {
+  -- (ForeverDB: the only recipe that needs a moonwell is Tailoring's Mooncloth - spell 18560, learned
+  -- from Pattern: Mooncloth at skill 250. The other moonwell spells are the night elf quests' phials.)
+  moonwell = { function()
+    local t = I.Prof and I.Prof.Of and I.Prof.Of(197)
+    if not t then return false end
+    if I.Prof.Knows and I.Prof.Knows(18560, "Mooncloth") then return true end
+    return (t.rank or 0) >= 250
+  end, "for tailors making Mooncloth (250+)" },
+  anvil = { function() return hasProf(164, 202) end, "for blacksmiths and engineers" },
+  forge = { function() return hasProf(186, 164, 202) end, "for miners, blacksmiths and engineers" },
+  ammo = { function() return C.AMMO_CLASS[I.player.class] == true end, "for hunters, warriors and rogues" },
+  lockpick = { function() return I.player.class == "ROGUE" end, "for rogues" },
+  stable = { function() return I.player.class == "HUNTER" end, "for hunters" },
+}
+-- can this character use the row? (rows without a condition: always)
+function C.Usable(e)
+  local n = C.NEED[e.id]
+  if not n then return true end
+  local ok, yes = pcall(n[1])
+  return ok and yes and true or false
+end
+function C.NeedText(e) local n = C.NEED[e.id]; return n and n[2] or nil end
+-- hidden: you slid it away, or it isn't for this character and you haven't asked for it
+function C.IsHidden(e)
+  local key = C.OrderKey(e)
+  if I.db.hidden and I.db.hidden[key] then return true end
+  if not C.Usable(e) and not (I.db.shown and I.db.shown[key]) then return true end
+  return false
+end
+-- a row's name in the saved order (a profession row's id carries the skill: its line is the key)
+function C.OrderKey(e) return (e.mine and e.prof and ("my" .. e.prof)) or e.id end
+-- the quick list; `all` = with the rows you've hidden too (for the hidden list)
+function C:Quick(all)
+  local out, last, skillRows = {}, {}, {}
+  for _, e in ipairs(C:Queries()) do
+    if e.quick then
+      if e.skillRow then skillRows[#skillRows + 1] = e
+      elseif e.id == "moonwell" or e.id == "anvil" or e.id == "forge" then last[#last + 1] = e else out[#out + 1] = e end
+    end
+  end
+  if I.Prof and I.Prof.Queries then
+    local ok, list = pcall(I.Prof.Queries)
+    for _, e in ipairs(ok and list or {}) do out[#out + 1] = e end
+  end
+  -- (lockpicking sits with your professions, with its skill in the title like theirs)
+  for _, e in ipairs(skillRows) do
+    if e.id == "lockpick" then
+      local skill, max = C.Lockpicking()
+      e.label = "Lockpick practice" .. (skill and ("  " .. skill .. (max and (" / " .. max) or "")) or "")
+    end
+    out[#out + 1] = e
+  end
+  for _, e in ipairs(last) do out[#out + 1] = e end
+  -- your own order (dragged in the list: EyeKneedDB.order = { key, ... }); rows it doesn't name yet (a
+  -- new profession, a new kind of row) keep their usual place after the ones it does
+  local order = I.db and I.db.order
+  if type(order) == "table" and #order > 0 then
+    local pos = {}
+    for i, k in ipairs(order) do pos[k] = i end
+    for i, e in ipairs(out) do e._at = pos[C.OrderKey(e)] or (1000 + i) end
+    table.sort(out, function(x, y) return x._at < y._at end)
+  end
+  -- (without the hidden ones: slid away - EyeKneedDB.hidden - or not for this character)
+  if not all and I.db then
+    local kept = {}
+    for _, e in ipairs(out) do if not C.IsHidden(e) then kept[#kept + 1] = e end end
+    out = kept
+  end
+  return out
+end
+function C.ProfTrainers(line) C:Build(); return profs[line] or {} end
+function C:Get(id) C:Queries(); return C.byId and C.byId[id] end
+
+-- ------------------------------------------------------------------ search
+local items                 -- { lower name, item id }
+local function buildNames()
+  names, items = {}, {}
+  local DB = D.db
+  for id, n in pairs(DB.npc) do
+    local f = DB.nfac and DB.nfac[id]
+    if n[1] and (n[2] or f) and (f == nil or f:find(I.player.faction, 1, true)) and not junk(n[1], n[2])
+      and (DB.spw["c" .. id] or (DB.spm and DB.spm["c" .. id])) then
+      names[#names + 1] = { n[1]:lower(), id }
+    end
+  end
+  for id in pairs(DB.vend or {}) do
+    local it = DB.item and DB.item[id]
+    if it and it[1] then items[#items + 1] = { it[1]:lower(), id } end
+  end
+end
+-- how well `hay` answers the words; nil = not at all
+local function score(hay, words, whole)
+  local s = 0
+  for _, w in ipairs(words) do
+    local a = hay:find(w, 1, true)
+    if not a then return nil end
+    s = s + ((a == 1 or hay:sub(a - 1, a - 1):find("[%s%p]")) and 3 or 1)
+  end
+  if hay:sub(1, #whole) == whole then s = s + 4 end
+  return s - #hay / 200
+end
+function C:Search(text, limit)
+  local whole = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  local words = {}
+  for w in whole:gmatch("%S+") do words[#words + 1] = w end
+  if #words == 0 then return {} end
+  limit = limit or 30
+  -- a profession's name typed (3+ letters of it): its trainers only - no items, no NPC names, nothing else
+  local profWord, lines = false, {}
+  for _, w in ipairs(words) do
+    if #w >= 3 then
+      for line, name in pairs(C.SKILLS) do
+        for part in name:lower():gmatch("%S+") do
+          if part:sub(1, #w) == w then profWord = true; lines[line] = true end
+        end
+      end
+    end
+  end
+  if profWord then
+    local only = {}
+    for _, e in ipairs(C:Queries()) do
+      if e.prof and lines[e.prof] and score(e.low .. " " .. (e.kw or ""), words, whole) then only[#only + 1] = e end
+    end
+    if #only > 0 then
+      table.sort(only, function(x, y)
+        local nx, ny = C.SKILLS[x.prof] or "", C.SKILLS[y.prof] or ""
+        if nx ~= ny then return nx < ny end
+        return (x.rank or 0) < (y.rank or 0)
+      end)
+      for k = #only, limit + 1, -1 do only[k] = nil end
+      return only
+    end
+  end
+  local hits = {}
+  for _, e in ipairs(C:Queries()) do
+    local s = score(e.low .. " " .. (e.kw or ""), words, whole)
+    if s then hits[#hits + 1] = { e, s + (e.quick and 6 or 0) + (e.rank and 3 or 0) + (e.prof and 1 or 0) + 2 } end
+  end
+  if #whole >= 3 then
+    if not names then buildNames() end
+    for _, it in ipairs(items) do
+      local s = score(it[1], words, whole)
+      if s then hits[#hits + 1] = { { item = it[2] }, s + 0.5 } end
+    end
+    for _, n in ipairs(names) do
+      local s = score(n[1], words, whole)
+      if s then hits[#hits + 1] = { { npc = n[2] }, s } end
+    end
+  end
+  table.sort(hits, function(a, b) return a[2] > b[2] end)
+  local out = {}
+  for k = 1, math.min(limit, #hits) do
+    local e = hits[k][1]
+    if e.item then
+      local id = e.item
+      local name = D.db.item[id][1]
+      e = q("item" .. id, "Buy: " .. name, (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or C.ICONS.item,
+        findItem(id), { itemID = id })
+    elseif e.npc then
+      local id = e.npc
+      local n = D:NPC(id)
+      e = q("npc" .. id, n[1] .. (n[2] and ("  <" .. n[2] .. ">") or ""), C.ICONS.npc,
+        function(here) return sortCands(npcCands({ id }, here), here) end, { npcID = id })
+    end
+    out[#out + 1] = e
+  end
+  return out
+end
+
+-- ------------------------------------------------------------------ learning in game
+-- a vendor's window: does he repair? does he sell food / drink?
+local mFood, mDrink
+local function merchant()
+  local key = I.UnitKey("npc") or I.UnitKey("target")
+  local id = key and key:sub(1, 1) == "c" and tonumber(key:sub(2))
+  if not id or not D:Ready() then return end
+  local changed
+  local rep = CanMerchantRepair and CanMerchantRepair() and true or false
+  if I.db.repair[id] ~= rep then I.db.repair[id] = rep; changed = true end
+  if not mFood then
+    mFood, mDrink = {}, {}
+    for _, it in ipairs((D.db.spf or {}).Food or {}) do mFood[it] = true end
+    for _, it in ipairs((D.db.spf or {}).Drink or {}) do mDrink[it] = true end
+  end
+  local food, drink
+  local n = GetMerchantNumItems and GetMerchantNumItems() or 0
+  local seen
+  for i = 1, n do
+    local it = GetMerchantItemID and GetMerchantItemID(i)
+    if it and mFood[it] then food = true end
+    if it and mDrink[it] then drink = true end
+    -- (the price and the stack he sells it in, for "what they sell")
+    if type(it) == "number" and not I.Secret(it) then
+      local price, stack
+      if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
+        local ok, info = pcall(C_MerchantFrame.GetItemInfo, i)
+        if ok and type(info) == "table" then price, stack = info.price, info.stackCount end
+      elseif GetMerchantItemInfo then
+        local ok, _, _, p, q = pcall(GetMerchantItemInfo, i)
+        if ok then price, stack = p, q end
+      end
+      if type(price) == "number" and not I.Secret(price) and price > 0 then
+        seen = seen or {}
+        seen[it] = { price, (type(stack) == "number" and not I.Secret(stack)) and stack or 1 }
+      end
+    end
+  end
+  if seen then
+    I.db.price = I.db.price or {}
+    I.db.price[id] = seen
+  end
+  local old = I.db.sells[id]
+  if (food or drink or old) and not (old and old.food == food and old.drink == drink) then
+    I.db.sells[id] = (food or drink) and { food = food, drink = drink } or nil
+    changed = true
+  end
+  if changed then C:Forget() end
+end
+I:On("MERCHANT_SHOW", function() pcall(merchant) end)
+
+-- a profession trainer's list: which ranks he teaches and what they cost
+local function trainer()
+  local key = I.UnitKey("npc") or I.UnitKey("target")
+  local id = key and key:sub(1, 1) == "c" and tonumber(key:sub(2))
+  if not id or not D:Ready() or not (GetNumTrainerServices and GetTrainerServiceInfo) then return end
+  local line = D.db.spf and D.db.spf.ProfessionTrainers and D.db.spf.ProfessionTrainers[id]
+  if not line then return end
+  local top = 0
+  for i = 1, GetNumTrainerServices() do
+    local ok, name, sub = pcall(GetTrainerServiceInfo, i)
+    if ok and type(name) == "string" and not I.Secret(name) then
+      local text = (name .. " " .. (type(sub) == "string" and sub or "")):lower()
+      local r = rankOfService(text, line)
+      if r then
+        top = math.max(top, r)
+        local okC, cost = pcall(GetTrainerServiceCost, i)
+        if okC and type(cost) == "number" and cost > 0 then
+          I.db.rankCost[line] = I.db.rankCost[line] or {}
+          I.db.rankCost[line][r] = cost
+        end
+      end
+    end
+  end
+  if top > 0 then
+    I.db.teaches = I.db.teaches or {}
+    I.db.teaches[id] = math.max(I.db.teaches[id] or 0, top)
+  end
+end
+I:On("TRAINER_SHOW", function() I.After(0.3, function() pcall(trainer) end) end)

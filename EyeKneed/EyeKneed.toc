@@ -1,0 +1,30 @@
+## Interface: 16001, 120007
+## Title: |cff4fd1c5Eye|r|cffe0b04aKneed|r
+## Notes: One button for "I need...": repairs, food and water, an innkeeper, a flight master, a stable master, your class trainer - or search for any trainer, vendor, item or person. Puts down a waypoint with an arrow and a line on the map, lights the target up when you get close, or guides you there step by step (flights, boats, hearthstone). Works on its own and inside Command Center.
+## Author: Fatedfr
+## Version: 1.6.2
+## SavedVariables: EyeKneedDB, EyeKneedCollect
+## SavedVariablesPerCharacter: EyeKneedChar
+## OptionalDeps: ForeverDB, CommandCenter, Questicus
+## X-Curse-Project-ID: 1857650
+## IconTexture: Interface\AddOns\EyeKneed\Media\icon
+## X-Requires: ForeverDB (loaded on demand)
+## X-License: All rights Fatedfr. Data: ForeverDB (GPL-3.0, its own addon)
+
+Core.lua
+Theme.lua
+Data.lua
+Borders.lua
+Paths.lua
+Nav.lua
+Catalog.lua
+Professions.lua
+Travel.lua
+Waypoint.lua
+Beacon.lua
+Track.lua
+Guide.lua
+Menu.lua
+Teach.lua
+Layout.lua
+Host.lua

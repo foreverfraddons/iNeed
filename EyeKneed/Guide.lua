@@ -1,0 +1,354 @@
+-- EyeKneed "Guide me": the fastest way to the target as steps, shown ONE at a time on a small card
+-- (like Questicus' guide): go to the flight master, fly to ..., take the zeppelin, use your
+-- hearthstone, go to <who you need>. Each step ticks itself off; the card goes away when you arrive.
+-- I:Go(candidate, mode) starts either this ("guide") or the plain waypoint ("waypoint").
+local I = EyeKneed
+local T, D = I.T, I.Data
+local TK, TR = I.Track, I.Travel
+local G = {}
+I.Guide = G
+
+local card, hsBtn
+local cur                       -- { c = candidate, label, route, idx }
+local wasOnTaxi
+
+local STEP_ICON = {
+  walk = "Interface\\Icons\\Ability_Rogue_Sprint",
+  fly = "Interface\\Icons\\Ability_Mount_Wyvern_01",
+  ride = "Interface\\Icons\\INV_Misc_Spyglass_02",
+  hearth = "Interface\\Icons\\INV_Misc_Rune_01",
+  done = "Interface\\RaidFrame\\ReadyCheck-Ready",
+}
+
+-- ------------------------------------------------------------------ the card
+-- the hearthstone, to click: a secure button of its own (not a child of the card, so the card can
+-- still open and close in a fight), laid over the card's icon. Made, moved, shown and hidden only
+-- out of combat.
+local function makeHearth()
+  hsBtn = CreateFrame("Button", "EyeKneedHearthButton", UIParent, "SecureActionButtonTemplate")
+  hsBtn:SetSize(44, 44)
+  hsBtn:SetFrameStrata("HIGH")
+  hsBtn:RegisterForClicks("AnyUp", "AnyDown")
+  hsBtn:SetAttribute("type", "item")
+  hsBtn:SetAttribute("item", "item:" .. TR.HS_ITEM)
+  local hl = hsBtn:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(1, 1, 1, 0.25)
+  hsBtn:SetScript("OnEnter", function(s)
+    GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Click: use your Hearthstone", 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  hsBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  hsBtn:Hide()
+end
+local function placeHearth()
+  if I.InCombat() then return end
+  local s = cur and cur.route and cur.route.steps[cur.idx]
+  if not hsBtn then
+    if not (s and s.type == "hearth") then return end
+    makeHearth()
+  end
+  if s and s.type == "hearth" and card and card:IsShown() and card:GetLeft() then
+    -- (the hearthstone, or the spell that takes you there: Astral Recall, a mage's teleport)
+    hsBtn:SetAttribute("type", s.spell and "spell" or "item")
+    hsBtn:SetAttribute("spell", s.spell)
+    hsBtn:ClearAllPoints()
+    local sc = card:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    hsBtn:SetScale(sc)
+    hsBtn:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", card:GetLeft() + 10, card:GetTop() - 10)
+    hsBtn:Show()
+  else
+    hsBtn:Hide()
+  end
+end
+local function build()
+  local cfg = I.db.guide
+  local f = CreateFrame("Frame", "EyeKneedGuide", UIParent)
+  card = f
+  f:SetSize(310, 84)
+  f:SetScale(cfg.scale or 1)
+  f:SetFrameStrata("MEDIUM")
+  f:SetMovable(true)
+  f:EnableMouse(true)
+  f:SetClampedToScreen(true)
+  f:RegisterForDrag("LeftButton")
+  T.Place(f, cfg.at, "TOP", 0, -150)
+  -- (the arrow sits beside this card while it's up: Track.lua)
+  f:SetScript("OnShow", function() if I.Track and I.Track.PlaceArrow then I.Track:PlaceArrow() end end)
+  f:SetScript("OnHide", function() if I.Track and I.Track.PlaceArrow then I.Track:PlaceArrow() end end)
+  f:SetScript("OnDragStart", function(s) s:StartMoving() end)
+  f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing(); cfg.at = T.SaveSpot(s); placeHearth() end)
+  T.Panel(f)
+  f.icon = f:CreateTexture(nil, "ARTWORK")
+  f.icon:SetSize(44, 44)
+  f.icon:SetPoint("TOPLEFT", 10, -10)
+  f.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+  f.head = T.Text(f, 10, T.c.dim)
+  f.head:SetPoint("TOPLEFT", f.icon, "TOPRIGHT", 10, 1)
+  f.head:SetPoint("RIGHT", f, "RIGHT", -64, 0)
+  f.head:SetWordWrap(false)
+  f.count = T.Text(f, 10, T.c.dim)
+  f.count:SetPoint("TOPRIGHT", -30, -9)
+  f.count:SetJustifyH("RIGHT")
+  f.text = T.Text(f, 13, T.c.gold)
+  f.text:SetPoint("TOPLEFT", f.head, "BOTTOMLEFT", 0, -3)
+  f.text:SetPoint("RIGHT", f, "RIGHT", -10, 0)
+  f.text:SetWordWrap(true)
+  f.text:SetMaxLines(2)
+  f.sub = T.Text(f, 11, T.c.text)
+  f.sub:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 64, 9)
+  f.sub:SetPoint("RIGHT", f, "RIGHT", -112, 0)
+  f.sub:SetWordWrap(false)
+  local close = CreateFrame("Button", nil, f)
+  close:SetSize(18, 18)
+  close:SetPoint("TOPRIGHT", -6, -6)
+  close.x = T.Text(close, 14, T.c.dim)
+  close.x:SetPoint("CENTER")
+  close.x:SetText("x")
+  close:SetScript("OnEnter", function(s) s.x:SetTextColor(1, 0.4, 0.35) end)
+  close:SetScript("OnLeave", function(s) s.x:SetTextColor(T.rgba(T.c.dim)) end)
+  close:SetScript("OnClick", function() TK:Stop("you") end)
+  f.skip = T.Button(f, "Skip step", 62, 18)
+  f.skip:SetPoint("BOTTOMRIGHT", -8, 7)
+  f.skip.tip = "Done already, or you'd rather do it another way: on to the next step."
+  f.skip:SetScript("OnClick", function() G:Next(true) end)
+  f.redo = T.Button(f, "Re-route", 58, 18)
+  f.redo:SetPoint("RIGHT", f.skip, "LEFT", -4, 0)
+  f.redo.tip = "Work the way out again from where you are now."
+  f.redo:SetScript("OnClick", function() G:Replan(true) end)
+  f:Hide()
+end
+
+local function paint()
+  if not (card and cur) then return end
+  local steps = cur.route.steps
+  local s = steps[cur.idx]
+  if not s then return end
+  card.icon:SetTexture(STEP_ICON[s.type] or STEP_ICON.walk)
+  card.head:SetText("EyeKneed: " .. (cur.c.name or ""))
+  card.count:SetText(#steps > 1 and (cur.idx .. " / " .. #steps) or "")
+  card.text:SetText(s.text or "")
+  card.skip:SetShown(cur.idx < #steps)
+  card.redo:Show()
+  placeHearth()
+end
+-- the line under the step: how far, or what the step says to do
+local function paintSub()
+  if not (card and card:IsShown() and cur) then return end
+  local s = cur.route.steps[cur.idx]
+  if not s then return end
+  local here = D:PlayerPos()
+  local txt
+  if I.OnTaxi() then
+    txt = "In flight"
+  elseif s.type == "walk" and here and here.i == s.to.i then
+    local d = D.Dist(here, s.to)
+    txt = I.Yards(d) .. "  -  about " .. I.Time(d * 1.25 / TR.Speed())
+    if s.sub then txt = s.sub .. "  -  " .. txt end
+  elseif s.type == "fly" then
+    txt = (s.secs and ("About " .. I.Time(s.secs) .. " in the air. ") or "") .. (s.sub or "")
+  elseif s.type == "hearth" then
+    txt = (hsBtn and hsBtn:IsShown()) and "Click the icon on the left" or (s.spell and "Cast it from your spellbook" or "Use your Hearthstone (bags)")
+  else
+    txt = s.sub or ""
+  end
+  card.sub:SetText(txt)
+end
+
+-- ------------------------------------------------------------------ steps
+local function aimStep()
+  local c = cur.c
+  local s = cur.route.steps[cur.idx]
+  local a = { label = s.text, final = s.final }
+  if s.type == "fly" then
+    -- stay pointed at the flight master you leave from until you're in the air
+    a.pt = s.from and TR.MasterPoint(s.from) or s.to
+    a.key = a.pt.npc and ("c" .. a.pt.npc) or nil
+    a.npcName = a.pt.npcName
+    a.radius = 0
+  elseif s.type == "ride" then
+    a.pt = s.from or s.to
+    a.radius = 0
+  elseif s.type == "hearth" then
+    a.pt = s.to
+    a.radius = 120
+    a.far = "use your Hearthstone"
+  elseif s.final then
+    a.pt = c.pt
+    a.key = (c.id and ("c" .. c.id)) or c.key
+    a.npcName = c.npcName or (c.key and c.key:sub(1, 1) == "c" and c.name) or nil
+    a.label = c.name
+  else
+    a.pt = s.to
+    a.key, a.npcName = s.key, s.sub
+    a.radius = s.dockStep and 25 or 8
+  end
+  TK.onReach = function(_, how)
+    local step = cur and cur.route.steps[cur.idx]
+    if step ~= s then return end
+    if s.type == "fly" or s.type == "ride" then return end      -- (those end when you land / cross)
+    G:Next()
+  end
+  TK:Aim(a, c.pt)
+end
+
+function G:Next(manual)
+  if not cur then return end
+  local steps = cur.route.steps
+  if cur.idx >= #steps then
+    if manual then return end
+    G:Arrived()
+    return
+  end
+  cur.idx = cur.idx + 1
+  if I.db.sound and PlaySound and SOUNDKIT and SOUNDKIT.IG_QUEST_LIST_SELECT then pcall(PlaySound, SOUNDKIT.IG_QUEST_LIST_SELECT) end
+  aimStep()
+  paint(); paintSub()
+end
+
+local function arrivedSound()
+  if I.db.sound and PlaySound and SOUNDKIT and SOUNDKIT.IG_QUEST_LIST_COMPLETE then pcall(PlaySound, SOUNDKIT.IG_QUEST_LIST_COMPLETE) end
+end
+function G:Arrived()
+  local c = cur and cur.c
+  if not c then return end
+  local name = c.name
+  cur = nil
+  TK:Stop("arrived")
+  arrivedSound()
+  I:Print("You're there: |cffe0b04a" .. (name or "") .. "|r.")
+  if card then
+    -- one last look, then the card goes
+    card.icon:SetTexture(STEP_ICON.done)
+    card.text:SetText("You're there: " .. (name or ""))
+    card.sub:SetText("")
+    card.count:SetText("")
+    card.skip:Hide(); card.redo:Hide()
+    if hsBtn and not I.InCombat() then hsBtn:Hide() end
+    card:Show()
+    local mine = card
+    I.After(3, function() if not cur and mine then mine:Hide() end end)
+  end
+end
+
+function G:Replan(loud)
+  if not cur then return end
+  local here = D:PlayerPos()
+  local c = cur.c
+  local route = here and TR:Route(here, c.pt, c.name)
+  if not route then
+    if loud then I:Print("No way found from here - the arrow still points at it when you're on the same continent.") end
+    return
+  end
+  cur.route, cur.idx = route, 1
+  aimStep()
+  paint(); paintSub()
+  if loud then I:Print("New way: " .. #route.steps .. (#route.steps == 1 and " step" or " steps") .. ", about " .. I.Time(route.t) .. ".") end
+end
+
+function G:Start(c)
+  local here = D:PlayerPos()
+  local route = here and TR:Route(here, c.pt, c.name)
+  if not route then return false end
+  if not card then build() end
+  cur = { c = c, route = route, idx = 1 }
+  wasOnTaxi = I.OnTaxi()
+  aimStep()
+  card:Show()
+  paint(); paintSub()
+  return true
+end
+function G:Active() return cur ~= nil end
+function G:Describe()
+  if not cur then return end
+  return cur.c, cur.route, cur.idx
+end
+
+-- tracking stopped some other way (the arrow's right-click, the menu): the card goes too
+I:On("IN_STOPPED", function(why)
+  if why == "arrived" then return end
+  cur = nil
+  if card then card:Hide() end
+  if hsBtn and not I.InCombat() then hsBtn:Hide() end
+end)
+I:On("PLAYER_REGEN_ENABLED", function() if card then placeHearth() end end)
+
+-- ------------------------------------------------------------------ flights, ships, hearth
+local function near(here, pt, r) return here and pt and here.i == pt.i and D.Dist(here, pt) <= r end
+local function tick()
+  if not cur then return end
+  paintSub()
+  local s = cur.route.steps[cur.idx]
+  local here = D:PlayerPos()
+  local taxi = I.OnTaxi()
+  if wasOnTaxi and not taxi and here then
+    -- landed
+    if s.type == "fly" then
+      if near(here, s.node, 250) then G:Next() else G:Replan() end
+    elseif s.type == "walk" and cur.route.steps[cur.idx + 1] and cur.route.steps[cur.idx + 1].type == "fly"
+      and near(here, cur.route.steps[cur.idx + 1].node, 250) then
+      cur.idx = cur.idx + 1          -- you were already talking to the flight master: both steps done
+      G:Next()
+    else
+      G:Replan()
+    end
+  elseif not wasOnTaxi and taxi and s.type == "walk" and not s.final then
+    local nx = cur.route.steps[cur.idx + 1]
+    if nx and nx.type == "fly" then G:Next() end                -- took off: on to "fly to ..."
+  end
+  wasOnTaxi = taxi
+  if taxi or not here or not cur then return end
+  s = cur.route.steps[cur.idx]
+  if s.type == "ride" then
+    if near(here, s.to, 180) or (s.from and s.from.i ~= s.to.i and here.i == s.to.i) then G:Next() end
+  elseif s.type == "hearth" then
+    if near(here, s.to, 200) then G:Next() end
+  elseif s.type == "walk" and not s.final and here.i ~= s.to.i then
+    G:Replan()                                                  -- you're somewhere else altogether
+  end
+  -- wherever the steps are: at the target is at the target
+  if cur and near(here, cur.c.pt, 6) then G:Arrived() end
+end
+I:On("IN_READY", function()
+  if C_Timer and C_Timer.NewTicker then C_Timer.NewTicker(0.5, function() pcall(tick) end) end
+end)
+I:On("IN_HEARTHED", function()
+  local s = cur and cur.route.steps[cur.idx]
+  if s and s.type == "hearth" then G:Next() elseif cur then G:Replan() end
+end)
+I:On("PLAYER_ENTERING_WORLD", function()
+  if cur then I.After(2.5, function() if cur and not I.OnTaxi() then
+    local s = cur.route.steps[cur.idx]
+    local here = D:PlayerPos()
+    if here and s and s.type == "walk" and here.i ~= s.to.i then G:Replan() end
+  end end) end
+end)
+
+-- ------------------------------------------------------------------ start either kind
+-- mode: "waypoint" (pin, arrow, line, light) or "guide" (the same, step by step)
+function I:Go(c, mode)
+  if not (c and c.pt) then return end
+  TK:Stop("new")
+  local here = D:PlayerPos()
+  if mode == "guide" then
+    if G:Start(c) then
+      local r = cur.route
+      I:Print("Guiding you to |cffe0b04a" .. c.name .. "|r: " .. #r.steps .. (#r.steps == 1 and " step" or " steps")
+        .. ", about " .. I.Time(r.t) .. ".")
+      return true
+    end
+    I:Print("No route found to " .. c.name .. " from here (no flight path or ship you can use) - a waypoint instead.")
+  end
+  TK.onReach = function()
+    TK:Stop("arrived")
+    arrivedSound()
+    I:Print("You're there: |cffe0b04a" .. c.name .. "|r.")
+  end
+  local key = (c.id and ("c" .. c.id)) or c.key
+  TK:Aim({ pt = c.pt, label = c.name, key = key, final = true,
+    npcName = c.npcName or (c.key and c.key:sub(1, 1) == "c" and c.name) or nil,
+    far = (here and here.i ~= c.pt.i) and "on another continent - try Guide me" or nil })
+  if mode ~= "guide" then I:Print("Waypoint: |cffe0b04a" .. c.name .. "|r" .. (D:ZoneName(c.pt) and (" in " .. D:ZoneName(c.pt)) or "") .. ".") end
+  return true
+end

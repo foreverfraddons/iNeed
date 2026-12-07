@@ -1,0 +1,9 @@
+package-as: EyeKneed
+
+# the addon lives in EyeKneed/ in this repo; the zip holds just that folder
+move-folders:
+  EyeKneed/EyeKneed: EyeKneed
+
+ignore:
+  - README.md
+  - .github
