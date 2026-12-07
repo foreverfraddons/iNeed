@@ -655,7 +655,7 @@ local function buildMenu()
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     return b
   end
-  menu.gear = iconButton("Interface\\Buttons\\UI-OptionsButton", "Settings: themes, sizes, compact mode, borders, transparency, the arrow")
+  menu.gear = iconButton("Interface\\Buttons\\UI-OptionsButton", "Settings, and the layout: where things sit and how they look")
   menu.gear:SetPoint("BOTTOMRIGHT", -8, 6)
   menu.gear:SetScript("OnClick", function() M:ToggleSettings() end)
   menu.hiddenBtn = iconButton("Interface\\Icons\\Ability_Stealth", "Hidden rows: bring back what you slid away")
@@ -708,24 +708,32 @@ function M:ApplyLook(quiet)
   if _G.EyeKneedGuide then _G.EyeKneedGuide:SetScale(I.db.guide.scale or 1) end
   if _G.EyeKneedTeach then _G.EyeKneedTeach:SetScale(lk.winScale or 1) end
   if TK.ApplyArrowLook then TK:ApplyArrowLook() end
-  if menu and menu:IsShown() then anchorMenu() end
+  if I.Layout and I.Layout.Active and I.Layout:Active() then
+    if TK.Preview then pcall(TK.Preview, TK, true) end       -- (the example arrow in the new look)
+    if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, true) end
+    I.Layout:Refresh()
+  elseif menu and menu:IsShown() then anchorMenu() end
 end
 M.Measures = function() measures(); return ROWS, ROW_H, W end
--- the real frames, for the introduction tour (Intro.lua)
-function M:Parts() return { menu = menu, button = btn, rows = rows, settings = settings } end
 
+-- ------------------------------------------------------------------ settings
+-- (the same way as EverArrow) How things LOOK is set in the layout mode (Layout.lua): click a box there
+-- - the button, the list, the arrow, the step card, the detail window - and that thing's own settings
+-- open beside it (M:ElementOptions) and change the real thing under the box while you watch.
+-- The small settings window (the gear) only holds what EyeKneed does, and the ways into the layout and
+-- the tour.
 local settings
 local function labelOf(list, cur)
   for _, e in ipairs(list) do if e.id == cur then return e.label end end
-  return list[1].label
+  return list[#list].label
 end
--- one list of choices for every drop-down of the settings (solid, like the window)
+-- one list of choices for every drop-down (solid, like the windows)
 local dropList
 local function openDrop(owner, items, current, pick)
   if dropList and dropList:IsShown() and dropList.owner == owner then dropList:Hide() return end
   if not dropList then
     dropList = CreateFrame("Frame", "EyeKneedDropList", UIParent)
-    dropList:SetFrameStrata("FULLSCREEN_DIALOG")
+    dropList:SetFrameStrata("TOOLTIP")
     dropList:EnableMouse(true)
     T.Panel(dropList, true)
     dropList.rows = {}
@@ -767,46 +775,27 @@ local function openDrop(owner, items, current, pick)
   dropList:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
   dropList:Show()
 end
-local function buildSettings()
-  local f = CreateFrame("Frame", "EyeKneedSettings", UIParent)
-  settings = f
-  f:SetSize(290, 100)
-  f:SetFrameStrata("DIALOG")
-  f:SetMovable(true)
-  f:EnableMouse(true)
-  f:SetClampedToScreen(true)
-  f:RegisterForDrag("LeftButton")
-  f:SetScript("OnDragStart", function(s) s:StartMoving() end)
-  f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing() end)
-  f:SetScript("OnHide", function() if dropList then dropList:Hide() end end)
-  T.Panel(f, true)                 -- (solid: the transparency you set never applies to this window)
-  if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedSettings") end
-  f.title = T.Text(f, 14, T.c.gold)
-  f.title:SetPoint("TOPLEFT", 14, -12)
-  f.title:SetText("EyeKneed settings")
-  local close = CreateFrame("Button", nil, f)
-  close:SetSize(20, 20)
-  close:SetPoint("TOPRIGHT", -8, -8)
-  close.x = T.Text(close, 15, T.c.dim)
-  close.x:SetPoint("CENTER")
-  close.x:SetText("x")
-  close:SetScript("OnClick", function() f:Hide() end)
-  local y = -40
-  f.updaters = {}
-  local function refreshAll() for _, u in ipairs(f.updaters) do u() end end
-  local function head(text)
+
+-- a form on frame f: rows are added from the top; form.y is where the next one goes
+local ONOFF = { { id = true, label = "On" }, { id = false, label = "Off" } }
+local pct = function(v) return math.floor(v * 100 + 0.5) .. "%" end
+local function newForm(f, width)
+  local form = { f = f, y = -40, updaters = {}, w = width }
+  f.updaters = form.updaters
+  local function refreshAll() for _, u in ipairs(form.updaters) do u() end end
+  form.refresh = refreshAll
+  function form.head(text)
     local h = T.Text(f, 11, T.c.dim)
-    h:SetPoint("TOPLEFT", 14, y)
+    h:SetPoint("TOPLEFT", 14, form.y)
     h:SetText(text)
-    y = y - 17
+    form.y = form.y - 17
   end
-  -- a drop-down: its name on the left, the choice in a box with an arrow on the right
-  local function dropdown(name, items, get, set)
+  function form.dropdown(name, items, get, set)
     local n = T.Text(f, 11, T.c.text)
-    n:SetPoint("TOPLEFT", 14, y - 5)
+    n:SetPoint("TOPLEFT", 14, form.y - 5)
     n:SetText(name)
-    local b = T.Button(f, "", 150, 22, true)
-    b:SetPoint("TOPRIGHT", -14, y)
+    local b = T.Button(f, "", 136, 22, true)
+    b:SetPoint("TOPRIGHT", -14, form.y)
     b.label:ClearAllPoints()
     b.label:SetPoint("LEFT", 10, 0)
     b.arrow = b:CreateTexture(nil, "OVERLAY")
@@ -818,19 +807,19 @@ local function buildSettings()
     b:SetScript("OnClick", function(s)
       openDrop(s, items, get(), function(id) set(id); M:ApplyLook(); refreshAll() end)
     end)
-    f.updaters[#f.updaters + 1] = function() b.label:SetText(labelOf(items, get())) end
-    y = y - 26
+    form.updaters[#form.updaters + 1] = function() b.label:SetText(labelOf(items, get())) end
+    form.y = form.y - 26
   end
-  local function slider(name, lo, hi, step, get, set, fmt)
+  function form.slider(name, lo, hi, step, get, set, fmt)
     local n = T.Text(f, 11, T.c.text)
-    n:SetPoint("TOPLEFT", 14, y - 2)
+    n:SetPoint("TOPLEFT", 14, form.y - 2)
     n:SetText(name)
     local v = T.Text(f, 11, T.c.gold)
-    v:SetPoint("TOPRIGHT", -14, y - 2)
+    v:SetPoint("TOPRIGHT", -14, form.y - 2)
     local s = CreateFrame("Slider", nil, f)
     s:SetOrientation("HORIZONTAL")
     s:SetSize(110, 16)
-    s:SetPoint("TOPRIGHT", -54, y)
+    s:SetPoint("TOPRIGHT", -54, form.y)
     s:EnableMouse(true)
     s.track = s:CreateTexture(nil, "BACKGROUND")
     s.track:SetColorTexture(1, 1, 1, 0.15)
@@ -849,34 +838,111 @@ local function buildSettings()
       v:SetText(fmt(val))
       if math.abs((get() or 0) - val) > 0.0001 then set(val); M:ApplyLook() end
     end)
-    f.updaters[#f.updaters + 1] = function() busy = true; s:SetValue(get() or lo); busy = nil; v:SetText(fmt(get() or lo)) end
-    y = y - 24
+    form.updaters[#form.updaters + 1] = function() busy = true; s:SetValue(get() or lo); busy = nil; v:SetText(fmt(get() or lo)) end
+    form.y = form.y - 24
   end
-  local pct = function(v) return math.floor(v * 100 + 0.5) .. "%" end
-  local lk = look
-  head("Look")
-  dropdown("Theme", T.THEMES, function() return lk().theme or "classic" end, function(id) lk().theme = id end)
-  dropdown("Borders", T.BORDERS, function() return lk().border or "theme" end, function(id) lk().border = id end)
-  dropdown("Corners", { { id = "round", label = "Rounded" }, { id = "square", label = "Square" } },
-    function() return lk().square and "square" or "round" end, function(id) lk().square = id == "square" end)
-  dropdown("List", { { id = "roomy", label = "Roomy" }, { id = "compact", label = "Compact" } },
-    function() return lk().compact and "compact" or "roomy" end, function(id) lk().compact = id == "compact" end)
-  slider("Transparency", 0, 0.8, 0.05, function() return 1 - (lk().alpha or 1) end, function(v) lk().alpha = 1 - v end, pct)
-  y = y - 4
-  head("Arrow")
+  function form.note(text, lines)
+    local n = T.Text(f, 10, T.c.dim)
+    n:SetPoint("TOPLEFT", 14, form.y)
+    n:SetWidth(width - 28)
+    n:SetWordWrap(true)
+    n:SetJustifyH("LEFT")
+    n:SetText(text)
+    form.y = form.y - (lines or 2) * 13 - 4
+  end
+  function form.button(text, fn)
+    local b = T.Button(f, text, width - 28, 24, true)
+    b:SetPoint("TOPLEFT", 14, form.y)
+    b:SetScript("OnClick", function() fn(); refreshAll() end)
+    form.y = form.y - 30
+    return b
+  end
+  function form.done() f:SetHeight(-form.y + 6) end
+  return form
+end
+local function window(name, title, width, strata)
+  local f = CreateFrame("Frame", name, UIParent)
+  f:SetSize(width, 100)
+  f:SetFrameStrata(strata or "DIALOG")
+  f:SetMovable(true)
+  f:EnableMouse(true)
+  f:SetClampedToScreen(true)
+  f:RegisterForDrag("LeftButton")
+  f:SetScript("OnDragStart", function(s) s:StartMoving() end)
+  f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing() end)
+  T.Panel(f, true)                 -- (solid: the transparency you set never applies to these windows)
+  f.title = T.Text(f, 14, T.c.gold)
+  f.title:SetPoint("TOPLEFT", 14, -12)
+  f.title:SetText(title)
+  local close = CreateFrame("Button", nil, f)
+  close:SetSize(20, 20)
+  close:SetPoint("TOPRIGHT", -8, -8)
+  close.x = T.Text(close, 15, T.c.dim)
+  close.x:SetPoint("CENTER")
+  close.x:SetText("x")
+  close:SetScript("OnClick", function() f:Hide() end)
+  return f
+end
+local function relayout() if I.Layout and I.Layout.Replace then I.Layout:Replace() end end
+
+-- ------------------------------------------------------------------ the settings of one thing (layout mode)
+local elemWin, elemOpen = {}, nil
+local BUILD = {}
+BUILD.button = function()
+  local f = window("EyeKneedButtonOptions", "Button", 300, "FULLSCREEN_DIALOG")
+  local form = newForm(f, 300)
+  form.slider("Size", 0.6, 2.5, 0.05, function() return I.db.button.scale or 1 end, function(v) I.db.button.scale = v end, pct)
+  form.dropdown("Minimap button", ONOFF, function() return not I.db.minimap.hide end,
+    function(id) I.db.minimap.hide = not id; if I.Host and I.Host.RefreshMinimap then I.Host:RefreshMinimap() end end)
+  form.dropdown("Locked in place", ONOFF, function() return I.db.button.locked and true or false end, function(id) I.db.button.locked = id end)
+  form.y = form.y - 4
+  form.button("Reset the button", function() I.db.button.scale, I.db.button.at = 1, nil; M:ApplyLook(); relayout() end)
+  form.done()
+  return f
+end
+BUILD.menu = function()
+  local f = window("EyeKneedListOptions", "List", 300, "FULLSCREEN_DIALOG")
+  local form = newForm(f, 300)
+  form.head("Look - for all of EyeKneed's windows")
+  form.dropdown("Theme", T.THEMES, function() return look().theme or "classic" end, function(id) look().theme = id end)
+  form.dropdown("Borders", T.BORDERS, function() return look().border or "theme" end, function(id) look().border = id end)
+  form.dropdown("Corners", { { id = "round", label = "Rounded" }, { id = "square", label = "Square" } },
+    function() return look().square and "square" or "round" end, function(id) look().square = id == "square" end)
+  form.slider("Transparency", 0, 0.8, 0.05, function() return 1 - (look().alpha or 1) end, function(v) look().alpha = 1 - v end, pct)
+  form.y = form.y - 4
+  form.head("The list")
+  form.dropdown("Rows", { { id = "roomy", label = "Roomy" }, { id = "compact", label = "Compact" } },
+    function() return look().compact and "compact" or "roomy" end, function(id) look().compact = id == "compact" end)
+  form.slider("Size", 0.6, 1.8, 0.05, function() return look().menuScale or 1 end, function(v) look().menuScale = v end, pct)
+  form.dropdown("Where it opens", { { id = "button", label = "At the button" }, { id = "spot", label = "Its own spot" } },
+    function() return look().menuAt and "spot" or "button" end,
+    function(id) if id == "button" then look().menuAt = nil; relayout() end end)
+  form.y = form.y - 4
+  form.button("Reset the list", function()
+    local lk = look()
+    lk.menuScale, lk.menuAt, lk.compact = 1, nil, false
+    M:ApplyLook(); relayout()
+  end)
+  form.done()
+  return f
+end
+BUILD.arrow = function()
+  local f = window("EyeKneedArrowOptions", "Arrow", 300, "FULLSCREEN_DIALOG")
+  local form = newForm(f, 300)
+  form.head("Shape")
   f.styles = {}
   for i = 1, #TK.ARROWS do
     local b = CreateFrame("Button", nil, f)
-    b:SetSize(44, 44)
-    b:SetPoint("TOPLEFT", 14 + (i - 1) * 54, y)
+    b:SetSize(46, 46)
+    b:SetPoint("TOPLEFT", 14 + (i - 1) * 55, form.y)
     b.bg = T.RFill(b, "bg2S")
     T.Border(b, T.c.line)
     b.tex = b:CreateTexture(nil, "ARTWORK")
     b.tex:SetTexture(TK.ArrowArt(i))
-    b.tex:SetSize(32, 32)
+    b.tex:SetSize(34, 34)
     b.tex:SetPoint("CENTER")
     b.tex:SetVertexColor(0.45, 1, 0.4)
-    b:SetScript("OnClick", function() I.db.arrow.style = i; M:ApplyLook(); refreshAll() end)
+    b:SetScript("OnClick", function() I.db.arrow.style = i; M:ApplyLook(); form.refresh() end)
     b:SetScript("OnEnter", function(s)
       GameTooltip:SetOwner(s, "ANCHOR_TOP")
       GameTooltip:SetText(TK.ARROWS[i], 1, 1, 1)
@@ -885,38 +951,114 @@ local function buildSettings()
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     f.styles[i] = b
   end
-  f.updaters[#f.updaters + 1] = function()
+  form.updaters[#form.updaters + 1] = function()
     for i, b in ipairs(f.styles) do
       T.SetBorderColor(b, T.rgba(((I.db.arrow.style or 1) == i) and T.c.accent or T.c.line))
     end
   end
-  y = y - 52
-  y = y - 4
-  head("Layout")
-  local note = T.Text(f, 10, T.c.dim)
-  note:SetPoint("TOPLEFT", 14, y)
-  note:SetWidth(262)
-  note:SetWordWrap(true)
-  note:SetText("Move and resize the button, the list, the arrow, the step card and the detail window on a grid.")
-  y = y - 30
-  local edit = T.Button(f, "Edit layout", 128, 24, true)
-  edit:SetPoint("TOPLEFT", 14, y)
-  edit:SetScript("OnClick", function() f:Hide(); if I.Layout then I.Layout:Enter() end end)
-  local reset = T.Button(f, "Reset the look", 128, 24, true)
-  reset:SetPoint("TOPRIGHT", -14, y)
-  reset:SetScript("OnClick", function()
+  form.y = form.y - 54
+  form.slider("Size", 0.6, 2.5, 0.05, function() return I.db.arrow.scale or 1 end, function(v) I.db.arrow.scale = v end, pct)
+  form.dropdown("Show the arrow", ONOFF, function() return I.db.arrow.shown ~= false end, function(id) I.db.arrow.shown = id end)
+  form.y = form.y - 4
+  form.head("With it")
+  form.dropdown("Line on the maps", ONOFF, function() return I.db.line ~= false end, function(id) I.db.line = id; TK:RefreshMap() end)
+  form.dropdown("Light the target up", ONOFF, function() return I.db.glow ~= false end, function(id) I.db.glow = id end)
+  form.dropdown("Marker in the world", ONOFF, function() return I.db.beacon.on ~= false end, function(id) I.db.beacon.on = id end)
+  form.y = form.y - 4
+  form.button("Reset the arrow", function()
+    local a = I.db.arrow
+    a.style, a.side, a.dock, a.scale, a.at, a.shown = 1, "left", nil, 1, nil, true
+    I.db.line, I.db.glow = true, true
+    M:ApplyLook(); relayout()
+  end)
+  form.done()
+  return f
+end
+BUILD.guide = function()
+  local f = window("EyeKneedCardOptions", "Step card", 300, "FULLSCREEN_DIALOG")
+  local form = newForm(f, 300)
+  form.slider("Size", 0.6, 1.8, 0.05, function() return I.db.guide.scale or 1 end, function(v) I.db.guide.scale = v end, pct)
+  form.dropdown("Sounds", ONOFF, function() return I.db.sound ~= false end, function(id) I.db.sound = id; I.db.beacon.sound = id end)
+  form.note("Theme, borders, corners and transparency: click the list's box.", 1)
+  form.y = form.y - 4
+  form.button("Reset the step card", function() I.db.guide.scale, I.db.guide.at = 1, nil; M:ApplyLook(); relayout() end)
+  form.done()
+  return f
+end
+BUILD.win = function()
+  local f = window("EyeKneedWindowOptions", "Detail window", 300, "FULLSCREEN_DIALOG")
+  local form = newForm(f, 300)
+  form.note("What a trainer teaches, a vendor sells, where a flight master flies, your stable.", 2)
+  form.slider("Size", 0.6, 1.6, 0.05, function() return look().winScale or 1 end, function(v) look().winScale = v end, pct)
+  form.y = form.y - 4
+  form.button("Reset the window", function() look().winScale, look().winAt = 1, nil; M:ApplyLook(); relayout() end)
+  form.done()
+  return f
+end
+function M:ElementOpen() return elemOpen end
+function M:CloseElementOptions()
+  for _, w in pairs(elemWin) do w:Hide() end
+  if dropList then dropList:Hide() end
+  elemOpen = nil
+end
+-- open (or close, when it is open already) the settings of one thing, under its box (above it when
+-- there is no room below)
+function M:ElementOptions(key, anchor)
+  if not BUILD[key] then return end
+  if elemOpen == key then M:CloseElementOptions() return end
+  M:CloseElementOptions()
+  local f = elemWin[key]
+  if not f then
+    f = BUILD[key]()
+    elemWin[key] = f
+    f:SetScript("OnHide", function()
+      if dropList then dropList:Hide() end
+      if elemOpen == key then elemOpen = nil; if I.Layout and I.Layout.Select then I.Layout:Select(nil) end end
+    end)
+  end
+  for _, u in ipairs(f.updaters) do u() end
+  f:ClearAllPoints()
+  local s = anchor and anchor.GetEffectiveScale and (anchor:GetEffectiveScale() / UIParent:GetEffectiveScale()) or 1
+  local bottom = anchor and anchor:GetBottom() and anchor:GetBottom() * s or nil
+  local cx = anchor and anchor:GetCenter()
+  if bottom and cx then
+    local x = cx * s
+    if bottom - 46 > f:GetHeight() then
+      f:SetPoint("TOP", UIParent, "BOTTOMLEFT", x, bottom - 40)
+    else
+      f:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", x, (anchor:GetTop() or 0) * s + 22)
+    end
+  else
+    f:SetPoint("CENTER")
+  end
+  elemOpen = key
+  f:Show()
+end
+
+-- ------------------------------------------------------------------ the small settings window (the gear)
+local function buildSettings()
+  local f = window("EyeKneedSettings", "EyeKneed settings", 290)
+  settings = f
+  f:SetScript("OnHide", function() if dropList then dropList:Hide() end end)
+  if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedSettings") end
+  local form = newForm(f, 290)
+  form.head("Look and layout")
+  form.note("Click a box in the layout to change that thing: theme and borders on the list, shape and size on the arrow, and so on.", 3)
+  form.button("Edit layout and look", function() f:Hide(); if I.Layout then I.Layout:Enter() end end)
+  form.y = form.y - 4
+  form.head("While you're led")
+  form.dropdown("Light the target up", ONOFF, function() return I.db.glow ~= false end, function(id) I.db.glow = id end)
+  form.dropdown("Name plates for the light", ONOFF, function() return I.db.plates ~= false end, function(id) I.db.plates = id end)
+  form.dropdown("Learn paths and flight times", ONOFF, function() return I.db.collect ~= false end, function(id) I.db.collect = id end)
+  form.y = form.y - 4
+  form.button("Replay the tour", function() f:Hide(); if I.Intro then I.Intro:Start() end end)
+  form.button("Reset the look", function()
     local lk2 = I.db.look
     lk2.theme, lk2.alpha, lk2.border, lk2.square, lk2.compact = "classic", 1, "theme", false, false
     I.db.arrow.style, I.db.arrow.side, I.db.arrow.dock = 1, "left", nil
     M:ApplyLook()
-    refreshAll()
   end)
-  y = y - 30
-  local tour = T.Button(f, "Replay the tour", 262, 24, true)
-  tour:SetPoint("TOPLEFT", 14, y)
-  tour:SetScript("OnClick", function() f:Hide(); if I.Intro then I.Intro:Start() end end)
-  y = y - 32
-  f:SetHeight(-y + 6)
+  form.done()
   f:Hide()
 end
 function M:ToggleSettings()
@@ -933,6 +1075,7 @@ function M:ToggleSettings()
   end
   settings:Show()
 end
+function M:Parts() return { menu = menu, button = btn, rows = rows, settings = settings } end
 
 function M:Open(text)
   if not I.ready then return end
@@ -972,7 +1115,7 @@ local OPTS = {
   { "Marker in the world (beam, distance)", get = function() return I.db.beacon.on end, set = function(v) I.db.beacon.on = v end,
     show = function() return not (I.Beacon and I.Beacon.standDown) end },
   { "Sounds", get = function() return I.db.sound end, set = function(v) I.db.sound = v; I.db.beacon.sound = v end },
-  { "Settings (themes, sizes, compact ...)", function() M:Open(); M:ToggleSettings() end },
+  { "Settings, layout and look", function() M:Open(); M:ToggleSettings() end },
   { "Reset the list's order", function() M:ResetOrder() end, show = function() return I.db.order ~= nil end },
   { "Lock this button", get = function() return I.db.button.locked end, set = function(v) I.db.button.locked = v end },
   { "Bigger button", function() M:ButtonScale(math.min(2, (I.db.button.scale or 1) + 0.15)) end },

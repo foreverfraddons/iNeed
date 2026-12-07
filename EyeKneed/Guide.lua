@@ -333,6 +333,30 @@ I:On("IN_TAXI_LEARNED", function()
   for _, s in ipairs(cur.route.steps) do if s.type == "fly" then hadFly = true end end
   if not hadFly then G:Replan(true) end
 end)
+-- ------------------------------------------------------------------ layout mode
+-- the real step card, shown with an example step while you move and style it (Layout.lua)
+function G:Preview(on)
+  G.preview = on and true or nil
+  if on then
+    if not card then build() end
+    if not cur then
+      card.icon:SetTexture(STEP_ICON.fly)
+      card.head:SetText("EyeKneed: Example target")
+      card.count:SetText("2 / 3")
+      card.text:SetText("Fly to Orgrimmar")
+      card.sub:SetText("about 4 min")
+      card.bar:Hide()
+      card.skip:Show(); card.redo:Show()
+    end
+    card:EnableMouse(false)
+    card:Show()
+  elseif card then
+    card:EnableMouse(true)
+    card:SetScale(I.db.guide.scale or 1)
+    T.Place(card, I.db.guide.at, "TOP", 0, -150)
+    if cur then paint(); paintSub() else card:Hide() end
+  end
+end
 function G:Describe()
   if not cur then return end
   return cur.c, cur.route, cur.idx

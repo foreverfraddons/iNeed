@@ -289,7 +289,7 @@ local STEPS = {
   { title = "The arrow", before = openList, target = function() return menuParts().menu end, page = "arrow",
     body = "The arrow points the way while you're guided. Pick how it looks - where it sits is up to you in layout mode, next." },
   { title = "Put things where you want them", before = openList, target = function() return menuParts().menu end,
-    body = "Layout mode shows a box for the button, the list, the arrow, the step card and the detail window. Drag them on a grid, resize them from their corners.\n\nIt's in Settings (the gear at the bottom of the list) whenever you want it.",
+    body = "Layout mode shows the button, the list, the arrow and the step card in boxes. Drag a box to move it, resize it from its corner, and click it for that thing's own settings - size, look, what goes with it.\n\nIt's behind the gear at the bottom of the list whenever you want it.",
     extra = { "Edit layout now", function() IN:Stop(true); if I.Layout then I.Layout:Enter() end end } },
   { title = "You're set", logo = true,
     body = "/eyekneed  opens the list\n/eyekneed tour  shows this tour again\n/eyekneed layout  moves things around\n\nEverything you picked can be changed in Settings, the gear at the bottom of the list.",

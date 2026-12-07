@@ -106,49 +106,23 @@ local function buildArrow()
     GameTooltip:Show()
   end)
   f:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  -- (dropped while the step card is up: it stays where you put it beside the card, and moves with it)
   f:SetScript("OnDragStop", function(s)
     s:StopMovingOrSizing()
-    local card = _G.EyeKneedGuide
-    local ax, ay = s:GetCenter()
-    local cx, cy
-    if card and card:IsShown() then cx, cy = card:GetCenter() end
-    if ax and cx then
-      local as, cs = s:GetEffectiveScale(), card:GetEffectiveScale()
-      cfg.dock = { (ax * as - cx * cs) / as, (ay * as - cy * cs) / as }
-    else
-      cfg.at = T.SaveSpot(s)
-    end
+    cfg.at = T.SaveSpot(s)
     TK:PlaceArrow()
   end)
   TK:PlaceArrow()
 end
--- where the arrow sits: beside the step card while a route is shown (so the two never cover each
--- other; your own spot beside it when you've dragged it there), else where you left it on the screen
+-- where the arrow sits: always on its own spot - the one you gave it in the layout mode (or by dragging
+-- it). It doesn't move beside the step card any more (as in EverArrow); only its name line goes while
+-- the card is up (the card says what it is).
 function TK:PlaceArrow()
   if not arrow then return end
-  local cfg = I.db.arrow
+  if TK.preview then return end         -- (layout mode: it sits in its box there)
   local card = _G.EyeKneedGuide
   arrow:ClearAllPoints()
-  if card and card:IsShown() then
-    if cfg.dock then
-      arrow:SetPoint("CENTER", card, "CENTER", cfg.dock[1], cfg.dock[2])
-    else
-      -- on the side you chose (settings; left unless you say otherwise) - the other side when the
-      -- card stands at that edge of the screen
-      local sc = card:GetEffectiveScale() / UIParent:GetEffectiveScale()
-      local left, right = card:GetLeft(), card:GetRight()
-      local onRight = cfg.side == "right"
-      if onRight and right and UIParent:GetWidth() - right * sc < 120 then onRight = false
-      elseif not onRight and left and left * sc < 120 then onRight = true end
-      if onRight then arrow:SetPoint("LEFT", card, "RIGHT", 24, 8)
-      else arrow:SetPoint("RIGHT", card, "LEFT", -24, 8) end
-    end
-    arrow.label:Hide()         -- (the card says what it is)
-  else
-    T.Place(arrow, cfg.at, "TOP", 0, -250)
-    arrow.label:Show()
-  end
+  T.Place(arrow, I.db.arrow.at, "TOP", 0, -250)
+  arrow.label:SetShown(not (card and card:IsShown()))
 end
 
 local function updateArrow(here)
@@ -687,4 +661,30 @@ end
 function TK:ArrowScale(s)
   I.db.arrow.scale = s
   if arrow then arrow:SetScale(s) end
+end
+
+-- ------------------------------------------------------------------ layout mode
+-- the real arrow, shown with an example on it while you move and style it (Layout.lua)
+function TK:Preview(on)
+  TK.preview = on and true or nil
+  if on then
+    if not arrow then buildArrow() end
+    arrow.tex:SetTexture(TK.ArrowArt())
+    arrow.here:Hide()
+    arrow.tex:Show()
+    if not aim then
+      arrow.tex:SetRotation(0)
+      arrow.tex:SetVertexColor(0.3, 1, 0.45)
+      arrow.dist:SetText("128 yd")
+      arrow.label:SetText("Example target")
+    end
+    arrow.label:Show()
+    arrow:EnableMouse(false)
+    arrow:Show()
+  elseif arrow then
+    arrow:EnableMouse(true)
+    arrow:SetScale(I.db.arrow.scale or 1)
+    TK:PlaceArrow()
+    if not (aim and I.db.arrow.shown) then arrow:Hide() end
+  end
 end

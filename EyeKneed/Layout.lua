@@ -1,7 +1,10 @@
 -- EyeKneed layout mode (settings -> "Edit layout"; /eyekneed layout).
 -- Everything EyeKneed puts on the screen - the button, the list, the arrow, the step card, the detail
 -- window - shows as a box you can drag about on a grid, with a grip in its bottom right corner to
--- resize it. A small panel holds the grid switches and "Done". Going in and out plays the logo:
+-- resize it. The real thing shows under its box (the arrow and the step card with an example on them,
+-- the list open) and follows the box while you drag or resize it. Click a box: that thing's own settings
+-- open beside it (Menu.lua M:ElementOptions) and change it while you watch - the same way as EverArrow.
+-- A small panel holds the grid switches and "Done". Going in and out plays the logo:
 -- it grows in the middle of the screen, then flies into the panel (as CCUnitFrames' edit mode does).
 local I = EyeKneed
 local T = I.T
@@ -25,21 +28,21 @@ local ELEMS = {
   { key = "button", label = "Button", w = 46, h = 46, point = "CENTER", x = 320, y = -140, min = 0.6, max = 2.5,
     get = function() return I.db.button.at end, set = function(v) I.db.button.at = v end,
     scale = function() return I.db.button.scale or 1 end, setScale = function(s) I.db.button.scale = s end,
-    frame = function() return _G.EyeKneedButton end },
+    frame = function() return _G.EyeKneedButton end, preview = true },
   { key = "menu", label = "List", point = "CENTER", x = 0, y = 80, min = 0.6, max = 1.8,
     size = listSize,
     get = function() return look().menuAt end, set = function(v) look().menuAt = v end,
     scale = function() return look().menuScale or 1 end, setScale = function(s) look().menuScale = s end,
-    frame = function() return _G.EyeKneedMenu end,
+    frame = function() return _G.EyeKneedMenu end, preview = true,
     note = "Right-click: back to opening at the button" },
   { key = "arrow", label = "Arrow", w = 56, h = 56, point = "TOP", x = 0, y = -250, min = 0.6, max = 2.5,
     get = function() return I.db.arrow.at end, set = function(v) I.db.arrow.at = v end,
     scale = function() return I.db.arrow.scale or 1 end, setScale = function(s) I.db.arrow.scale = s end,
-    frame = function() return _G.EyeKneedArrow end },
+    frame = function() return _G.EyeKneedArrow end, preview = true },
   { key = "guide", label = "Step card", w = 310, h = 84, point = "TOP", x = 0, y = -150, min = 0.6, max = 1.8,
     get = function() return I.db.guide.at end, set = function(v) I.db.guide.at = v end,
     scale = function() return I.db.guide.scale or 1 end, setScale = function(s) I.db.guide.scale = s end,
-    frame = function() return _G.EyeKneedGuide end },
+    frame = function() return _G.EyeKneedGuide end, preview = true },
   { key = "win", label = "Detail window", w = 400, h = 438, point = "CENTER", x = 0, y = 40, min = 0.6, max = 1.6,
     get = function() return look().winAt end, set = function(v) look().winAt = v end,
     scale = function() return look().winScale or 1 end, setScale = function(s) look().winScale = s end,
@@ -48,7 +51,8 @@ local ELEMS = {
 L.ELEMS = ELEMS
 
 -- the saved spot and size onto the real frame (when it exists)
-local function applyTo(e)
+local applyTo
+applyTo = function(e)
   local f = e.frame()
   if f then
     pcall(function()
@@ -62,6 +66,23 @@ local function applyTo(e)
       end
     end)
   end
+end
+
+-- while the mode is on the real thing rides on its box (same size, same scale), so it moves and grows
+-- with it; leaving puts it back on its own saved spot
+local function attach(e)
+  if not e.preview then return end
+  local f, m = e.frame(), movers[e.key]
+  if not (f and m and m:IsShown() and f:IsShown()) then return end
+  pcall(function()
+    f:SetScale(e.scale())
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", m, "TOPLEFT", 0, 0)
+  end)
+end
+local plainApply = applyTo
+applyTo = function(e)
+  if active and not L.leaving and L.previewing and e.preview then attach(e) else plainApply(e) end
 end
 
 -- ------------------------------------------------------------------ the grid
@@ -159,15 +180,15 @@ end
 local function makeMover(e)
   local m = CreateFrame("Button", "EyeKneedMover_" .. e.key, UIParent)
   m.elem = e
-  m:SetFrameStrata("HIGH")
+  m:SetFrameStrata("FULLSCREEN")      -- (over the real things shown under the boxes)
   m:SetMovable(true)
   m:EnableMouse(true)
   m:SetClampedToScreen(true)
   m:RegisterForDrag("LeftButton")
-  m:RegisterForClicks("RightButtonUp")
+  m:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   m.fill = m:CreateTexture(nil, "BACKGROUND")
   m.fill:SetAllPoints()
-  m.fill:SetColorTexture(0.31, 0.82, 0.77, 0.22)
+  m.fill:SetColorTexture(0.31, 0.82, 0.77, e.preview and 0.08 or 0.22)      -- (thin where the real thing shows through)
   -- an edge of four thin lines
   m.edges = {}
   for i, p in ipairs({ { "TOPLEFT", "TOPRIGHT", nil, 2 }, { "BOTTOMLEFT", "BOTTOMRIGHT", nil, 2 }, { "TOPLEFT", "BOTTOMLEFT", 2, nil }, { "TOPRIGHT", "BOTTOMRIGHT", 2, nil } }) do
@@ -179,11 +200,11 @@ local function makeMover(e)
   end
   m.label = m:CreateFontString(nil, "OVERLAY")
   m.label:SetFont(T.FONT, 12, "OUTLINE")
-  m.label:SetPoint("CENTER", 0, 6)
+  m.label:SetPoint("BOTTOMLEFT", m, "TOPLEFT", 1, 3)       -- (above the box, not over what is in it)
   m.label:SetTextColor(1, 1, 1)
   m.pct = m:CreateFontString(nil, "OVERLAY")
   m.pct:SetFont(T.FONT, 10, "OUTLINE")
-  m.pct:SetPoint("TOP", m.label, "BOTTOM", 0, -2)
+  m.pct:SetPoint("LEFT", m.label, "RIGHT", 6, 0)
   m.pct:SetTextColor(1, 0.85, 0.3)
   m.free = m:CreateFontString(nil, "OVERLAY")
   m.free:SetFont(T.FONT, 10, "OUTLINE")
@@ -193,13 +214,20 @@ local function makeMover(e)
   m.free:Hide()
   m:SetScript("OnDragStart", function(s) if not s.sizing then s:StartMoving() end end)
   m:SetScript("OnDragStop", function(s) s:StopMovingOrSizing(); storeSpot(s) end)
-  m:SetScript("OnClick", function(s)
-    -- (right-click the list's box: back to opening at the button)
-    if s.elem.key == "menu" and s.elem.get() then s.elem.set(nil); placeMover(s) end
+  m:SetScript("OnClick", function(s, button)
+    if button == "RightButton" then
+      -- (right-click the list's box: back to opening at the button)
+      if s.elem.key == "menu" and s.elem.get() then s.elem.set(nil); placeMover(s) end
+      return
+    end
+    -- a click (not a drag): this thing's own settings, beside its box
+    if I.Menu and I.Menu.ElementOptions then I.Menu:ElementOptions(s.elem.key, s) end
+    L:Select(s.elem.key)
   end)
   m:SetScript("OnEnter", function(s)
     GameTooltip:SetOwner(s, "ANCHOR_TOP")
     GameTooltip:AddLine(s.elem.label, 1, 0.82, 0)
+    GameTooltip:AddLine("Click: its settings", 1, 1, 1)
     GameTooltip:AddLine("Drag: move it", 1, 1, 1)
     GameTooltip:AddLine("Drag the corner: resize it", 1, 1, 1)
     if s.elem.note then GameTooltip:AddLine(s.elem.note, 0.7, 0.7, 0.7) end
@@ -293,7 +321,7 @@ local function buildBox()
   box.hint:SetWidth(350)
   box.hint:SetJustifyH("CENTER")
   box.hint:SetWordWrap(true)
-  box.hint:SetText("Drag a box to move it. Drag the grip in its corner to resize it.")
+  box.hint:SetText("Click a box for its settings. Drag it to move it, drag the grip in its corner to resize it.")
   box.showGrid = check(box, "Show grid", function() return look().grid ~= false end, function(v) look().grid = v end)
   box.showGrid:SetPoint("TOPLEFT", 16, -104)
   box.snap = check(box, "Snap to grid", function() return look().snap end, function(v) look().snap = v end)
@@ -442,18 +470,63 @@ function L:Enter()
   end
   for _, e in ipairs(ELEMS) do placeMover(movers[e.key]) end
   drawGrid()
-  playIntro(function() for _, m in pairs(movers) do m:SetAlpha(1) end end)
+  playIntro(function()
+    if not active or L.leaving then return end
+    for _, m in pairs(movers) do m:SetAlpha(1) end
+    -- the real button, list, arrow and step card under their boxes (the arrow and card with an example)
+    L.previewing = true
+    if I.Menu and I.Menu.Open then pcall(I.Menu.Open, I.Menu) end
+    if I.Track.Preview then pcall(I.Track.Preview, I.Track, true) end
+    if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, true) end
+    for _, e in ipairs(ELEMS) do attach(e) end
+  end)
+end
+-- the box whose settings are open gets a gold edge
+function L:Select(key)
+  for k, m in pairs(movers) do
+    local on = k == key and I.Menu and I.Menu.ElementOpen and I.Menu:ElementOpen() == key
+    for _, t in ipairs(m.edges) do t:SetColorTexture(on and 0.88 or 0.31, on and 0.69 or 0.82, on and 0.29 or 0.77, 0.95) end
+  end
+end
+-- (the settings call this after a change, so the boxes keep their place and the real things ride on them)
+function L:Refresh()
+  if not active then return end
+  local sh = UIParent:GetHeight() or 900
+  for _, e in ipairs(ELEMS) do
+    local m = movers[e.key]
+    if m then
+      local sc = e.scale()
+      if math.abs((m:GetScale() or 1) - sc) > 0.001 and e.get() then
+        -- a new size (a Size slider): the top left corner stays where it is
+        local left, top = corner(m)
+        e.set({ "TOPLEFT", left / sc, (top - sh) / sc })
+      end
+      placeMover(m)
+      attach(e)
+    end
+  end
+end
+function L:Replace()
+  if not active then return end
+  for _, e in ipairs(ELEMS) do if movers[e.key] then placeMover(movers[e.key]); attach(e) end end
+  if movers.menu then placeMover(movers.menu); attach(ELEMS[2]) end
 end
 function L:Leave()
   if not active or L.leaving then return end
   L.leaving = true
+  L.previewing = nil
+  if I.Menu and I.Menu.CloseElementOptions then I.Menu:CloseElementOptions() end
+  L:Select(nil)
+  if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, false) end
+  if I.Track.Preview then pcall(I.Track.Preview, I.Track, false) end
+  if I.Menu then I.Menu:Close() end
   for _, m in pairs(movers) do m:Hide() end
   if grid then grid:Hide() end
   for _, e in ipairs(ELEMS) do applyTo(e) end
   local again = L.reopen
   playOutro(function()
     active, L.leaving, L.reopen = false, nil, nil
-    if again and I.Menu then I.Menu:Open(); I.Menu:ToggleSettings() end
+    if again and I.Menu then I.Menu:Open() end
   end)
   if box then box:Hide() end
 end
