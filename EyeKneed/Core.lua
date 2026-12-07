@@ -5,7 +5,7 @@ local ADDON = ...
 local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
-I.version = "1.6.3"
+I.version = "1.6.4"
 I.REV = 25
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 

@@ -2,7 +2,7 @@
 ## Title: |cff4fd1c5Eye|r|cffe0b04aKneed|r
 ## Notes: One button for "I need...": repairs, food and water, an innkeeper, a flight master, a stable master, your class trainer - or search for any trainer, vendor, item or person. Puts down a waypoint with an arrow and a line on the map, lights the target up when you get close, or guides you there step by step (flights, boats, hearthstone). Works on its own and inside Command Center.
 ## Author: Fatedfr
-## Version: 1.6.3
+## Version: 1.6.4
 ## SavedVariables: EyeKneedDB, EyeKneedCollect
 ## SavedVariablesPerCharacter: EyeKneedChar
 ## OptionalDeps: ForeverDB, CommandCenter, Questicus
