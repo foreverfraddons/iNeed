@@ -711,6 +711,8 @@ function M:ApplyLook(quiet)
   if menu and menu:IsShown() then anchorMenu() end
 end
 M.Measures = function() measures(); return ROWS, ROW_H, W end
+-- the real frames, for the introduction tour (Intro.lua)
+function M:Parts() return { menu = menu, button = btn, rows = rows, settings = settings } end
 
 local settings
 local function labelOf(list, cur)
@@ -912,6 +914,10 @@ local function buildSettings()
     M:ApplyLook()
     refreshAll()
   end)
+  y = y - 30
+  local tour = T.Button(f, "Replay the tour", 262, 24, true)
+  tour:SetPoint("TOPLEFT", 14, y)
+  tour:SetScript("OnClick", function() f:Hide(); if I.Intro then I.Intro:Start() end end)
   y = y - 32
   f:SetHeight(-y + 6)
   f:Hide()

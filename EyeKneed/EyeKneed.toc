@@ -27,4 +27,5 @@ Guide.lua
 Menu.lua
 Teach.lua
 Layout.lua
+Intro.lua
 Host.lua
