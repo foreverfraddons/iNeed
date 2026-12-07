@@ -55,6 +55,8 @@ jobs:
           suffix="-beta"; [ "$RELEASE_TYPE" = "release" ] && suffix=""
           # the version in the repo is the last one released: every release is the next patch
           # number, written into the .toc and Core.lua and committed back
+          # (a newer push may have landed while this run waited: release on top of it)
+          git pull --rebase origin main
           v=$(sed -n 's/^## Version: *\([0-9.]*\).*/\1/p' EyeKneed/EyeKneed.toc | head -1)
           IFS=. read -r a b c <<< "$v"; v="$a.$b.$((c + 1))"
           sed -i "s/^## Version: .*/## Version: $v/" EyeKneed/EyeKneed.toc
