@@ -300,7 +300,7 @@ function B:Update()
   local c = cfg()
   local f = c.on and not B.standDown and navFrame()
   local d = f and distance()
-  if not f or not d or (Q.CollectOnly and Q.CollectOnly()) then
+  if not f or not d or (Q.CollectOnly and Q.CollectOnly()) or (Q.OnTaxi and Q.OnTaxi()) then
     if frame and frame:IsShown() then frame:Hide() end
     if B.active then B.active = false; restoreBlizzard() end
     lastD, speed, lastKey, wasNear, B.lastDest = nil, 0, nil, nil, nil

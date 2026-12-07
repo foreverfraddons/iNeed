@@ -145,6 +145,7 @@ function TR:ReadTaxiMap()
       end
     end
   end
+  if from then TR.lastFrom = from end
   if from and next(prices) then
     I.db.taxiCost = I.db.taxiCost or {}
     local t = I.db.taxiCost[from] or {}
@@ -204,6 +205,80 @@ I:On("TAXIMAP_OPENED", function() I.After(0.2, function()
   if TR.version ~= v then I:Fire("IN_TAXI_LEARNED") end
   pcall(TR.TakePlanned, TR)
 end) end)
+
+-- ------------------------------------------------------------------ flight times
+-- exact = timed by someone: your own recorded flights (EyeKneedCollect.ftime["from>to"] = { s, at }), then
+-- ForeverDB's measured ftime; otherwise worked out from the legs (ForeverDB ftimeEst / TaxiPaths).
+local function key(a, b) return tostring(a) .. ">" .. tostring(b) end
+function TR:FlightTime(from, to)
+  if not (from and to) then return nil end
+  local own = EyeKneedCollect and EyeKneedCollect.ftime and EyeKneedCollect.ftime[key(from, to)]
+  if type(own) == "table" and own.s then return own.s, true end
+  local m = D.db and D.db.ftime and D.db.ftime[key(from, to)]
+  if type(m) == "number" and m > 0 then return m, true end
+  local e = D.db and D.db.ftimeEst and D.db.ftimeEst[key(from, to)]
+  if type(e) == "number" and e > 0 then return e, false end
+  for _, f in ipairs(TR:FlightsFrom(from)) do if f.node.id == to then return f.secs, false end end
+  return nil
+end
+-- the node a taxi map slot is
+local function slotNode(slot)
+  if C_TaxiMap and C_TaxiMap.GetAllTaxiNodes then
+    local map = (GetTaxiMapID and GetTaxiMapID()) or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
+    local ok, list = pcall(C_TaxiMap.GetAllTaxiNodes, map)
+    for _, t in ipairs(ok and list or {}) do
+      if t.slotIndex == slot then return byId[t.nodeID] or (type(t.name) == "string" and byName[t.name:lower()]) end
+    end
+  end
+  local name = TaxiNodeName and TaxiNodeName(slot)
+  if type(name) == "string" and not I.Secret(name) then
+    return byName[name:lower()] or byName[(name:match("^(.-),") or name):lower()]
+  end
+end
+-- you picked a flight (on the map, or EyeKneed did): TR.flight = { from, to, name, start, secs, exact }
+function TR:TookOff(slot)
+  load()
+  local n = slotNode(slot)
+  if not n then return end
+  local secs, exact = TR:FlightTime(TR.lastFrom, n.id)
+  TR.flight = { from = TR.lastFrom, to = n.id, name = n.name, start = GetTime(), secs = secs, exact = exact, node = n }
+  I:Fire("IN_TAKEOFF", TR.flight)
+end
+if hooksecurefunc and TakeTaxiNode then hooksecurefunc("TakeTaxiNode", function(slot) pcall(TR.TookOff, TR, slot) end) end
+
+-- landed: a flight nobody has timed yet (not in ForeverDB, not by you) is timed once and kept in
+-- EyeKneedCollect.ftime (the same shape as Questicus' recordings) and handed to ForeverDB's collector
+local function landed()
+  local f = TR.flight
+  TR.flight = nil
+  if not f then return end
+  I:Fire("IN_LANDED", f)
+  local here = D:PlayerPos()
+  local took = GetTime() - f.start
+  if not (f.from and here and D.Dist(here, f.node) <= 250 and took >= 5 and took <= 1800) then return end
+  if f.exact or not I.db.collect then return end
+  EyeKneedCollect.ftime = EyeKneedCollect.ftime or {}
+  local k = key(f.from, f.to)
+  if EyeKneedCollect.ftime[k] then return end
+  took = math.floor(took + 0.5)
+  EyeKneedCollect.ftime[k] = { s = took, at = time and time() or 0 }
+  local dbc = rawget(_G, "DBCollector")
+  if type(dbc) == "table" and type(dbc.Flight) == "function" then pcall(dbc.Flight, dbc, f.from, f.to, took) end
+  local fromN = byId[f.from]
+  I:Print("Flight " .. (fromN and (fromN.name:match("^(.-),") or fromN.name) or "?") .. " -> " .. (f.name:match("^(.-),") or f.name)
+    .. " took " .. I.Time(took) .. " (recorded, so it's shown exactly next time).")
+end
+local onTaxi = false
+local watch = CreateFrame("Frame")
+watch:SetScript("OnUpdate", function(s, el)
+  s.acc = (s.acc or 0) + el
+  if s.acc < 0.5 then return end
+  s.acc = 0
+  local now = I.OnTaxi()
+  if onTaxi and not now then pcall(landed) end
+  if not now and TR.flight and GetTime() - TR.flight.start > 20 then TR.flight = nil; I:Fire("IN_LANDED") end  -- (never took off)
+  onTaxi = now
+end)
 
 -- the world map's flight points (Kalimdor 1414, Eastern Kingdoms 1415): where the game says plainly whether
 -- you've found one (isUndiscovered / state), those count as known without opening a flight map.

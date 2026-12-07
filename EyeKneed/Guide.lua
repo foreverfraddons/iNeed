@@ -113,6 +113,19 @@ local function build()
   f.skip:SetPoint("BOTTOMRIGHT", -8, 7)
   f.skip.tip = "Done already, or you'd rather do it another way: on to the next step."
   f.skip:SetScript("OnClick", function() G:Next(true) end)
+  -- the flight's progress (only while in the air)
+  f.bar = CreateFrame("Frame", nil, f)
+  f.bar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 64, 30)
+  f.bar:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+  f.bar:SetHeight(6)
+  f.bar.bg = f.bar:CreateTexture(nil, "BACKGROUND")
+  f.bar.bg:SetAllPoints()
+  f.bar.bg:SetColorTexture(0, 0, 0, 0.45)
+  f.bar.fill = f.bar:CreateTexture(nil, "ARTWORK")
+  f.bar.fill:SetPoint("TOPLEFT"); f.bar.fill:SetPoint("BOTTOMLEFT")
+  f.bar.fill:SetWidth(1)
+  f.bar.fill:SetColorTexture(T.rgba(T.c.gold))
+  f.bar:Hide()
   f.redo = T.Button(f, "Re-route", 58, 18)
   f.redo:SetPoint("RIGHT", f.skip, "LEFT", -4, 0)
   f.redo.tip = "Work the way out again from where you are now."
@@ -128,11 +141,18 @@ local function paint()
   card.icon:SetTexture(STEP_ICON[s.type] or STEP_ICON.walk)
   card.head:SetText("EyeKneed: " .. (cur.c.name or ""))
   card.count:SetText(#steps > 1 and (cur.idx .. " / " .. #steps) or "")
-  card.text:SetText(s.text or "")
+  local f = TR.flight
+  if s.type == "fly" and f then
+    card.text:SetText("In flight to " .. (f.name:match("^(.-),") or f.name))
+  else
+    card.text:SetText(s.text or "")
+  end
+  card.bar:SetShown(s.type == "fly" and f ~= nil)
   card.skip:SetShown(cur.idx < #steps)
   card.redo:Show()
   placeHearth()
 end
+local function clock(s) s = math.max(0, math.floor(s + 0.5)); return string.format("%d:%02d", math.floor(s / 60), s % 60) end
 -- the line under the step: how far, or what the step says to do
 local function paintSub()
   if not (card and card:IsShown() and cur) then return end
@@ -140,7 +160,23 @@ local function paintSub()
   if not s then return end
   local here = D:PlayerPos()
   local txt
-  if I.OnTaxi() then
+  local f = TR.flight
+  if f and s.type == "fly" then
+    local el = GetTime() - f.start
+    if f.secs then
+      local p = math.min(1, el / f.secs)
+      card.bar.fill:SetWidth(math.max(1, (card.bar:GetWidth() or 0) * p))
+      local left = f.secs - el
+      if f.exact then
+        txt = left > 0 and (clock(left) .. " left") or "Landing..."
+      else
+        txt = (left > 0 and ("about " .. I.Time(left) .. " left") or "Landing soon") .. "  -  timing this flight"
+      end
+    else
+      card.bar.fill:SetWidth(1)
+      txt = "In the air " .. clock(el) .. "  -  timing this flight"
+    end
+  elseif I.OnTaxi() then
     txt = "In flight"
   elseif s.type == "walk" and here and here.i == s.to.i then
     local d = D.Dist(here, s.to)
@@ -161,7 +197,9 @@ local function aimStep()
   local c = cur.c
   local s = cur.route.steps[cur.idx]
   local a = { label = s.text, final = s.final }
-  if s.type == "fly" then
+  if s.type == "fly" and (I.OnTaxi() or TR.flight) then
+    a.pt, a.radius, a.label = s.to, 0, "In flight to " .. (s.node and (s.node.name:match("^(.-),") or s.node.name) or "")
+  elseif s.type == "fly" then
     -- stay pointed at the flight master you leave from until you're in the air
     a.pt = s.from and TR.MasterPoint(s.from) or s.to
     a.key = a.pt.npc and ("c" .. a.pt.npc) or nil
@@ -272,6 +310,23 @@ function G:FlightTip(here)
     .. (n and d and d < 3000 and (" (nearest: " .. (n.name:match("^(.-),") or n.name) .. ", " .. I.Yards(d) .. ")") or "")
     .. " - I'll learn them all and work the way out again.")
 end
+-- the flight was picked (before the taxi even moves): straight to the "in flight" step
+I:On("IN_TAKEOFF", function(f)
+  if not cur then return end
+  local steps, at = cur.route.steps, nil
+  for i = cur.idx, #steps do
+    if steps[i].type == "fly" and steps[i].node and steps[i].node.id == f.to then at = i break end
+  end
+  if not at then
+    -- a flight the route didn't plan: one stand-in step, the way is worked out again on landing
+    at = cur.idx
+    table.insert(steps, at, { type = "fly", to = TR.MasterPoint(f.node), node = f.node, text = "Fly to " .. f.name, secs = f.secs, unplanned = true })
+  end
+  cur.idx = at
+  aimStep()
+  paint(); paintSub()
+end)
+I:On("IN_LANDED", function() if cur then paint(); paintSub() end end)
 I:On("IN_TAXI_LEARNED", function()
   if not cur or I.OnTaxi() then return end
   local hadFly
@@ -303,7 +358,7 @@ local function tick()
   if wasOnTaxi and not taxi and here then
     -- landed
     if s.type == "fly" then
-      if near(here, s.node, 250) then G:Next() else G:Replan() end
+      if near(here, s.node, 250) and not s.unplanned then G:Next() else G:Replan() end
     elseif s.type == "walk" and cur.route.steps[cur.idx + 1] and cur.route.steps[cur.idx + 1].type == "fly"
       and near(here, cur.route.steps[cur.idx + 1].node, 250) then
       cur.idx = cur.idx + 1          -- you were already talking to the flight master: both steps done
