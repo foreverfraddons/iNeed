@@ -98,7 +98,8 @@ local function tipFor(r)
   end
   local kind = c and I.Teach and I.Teach.ClickKind(c, shopping(e))
   local HINT = { teach = "Click: what they can teach you", sell = "Click: what they sell", fly = "Click: flights from here, with times and costs",
-    stable = "Click: your stable - pets, slots, what a new slot costs" }
+    stable = "Click: your stable - pets, slots, what a new slot costs",
+    auction = "Click: a neutral or your side's auction house - then the way there" }
   if kind then GameTooltip:AddLine(HINT[kind], 0.6, 0.6, 0.6) end
   if view.quick and view.mode == "root" and e.query then
     GameTooltip:AddLine("Drag up / down: move this row", 0.6, 0.6, 0.6)

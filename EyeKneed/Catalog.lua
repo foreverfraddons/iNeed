@@ -24,6 +24,7 @@ C.ICONS = {
   mail = ICON .. "INV_Letter_15",
   moonwell = ICON .. "Spell_Nature_StarFall",
   trade = ICON .. "INV_Crate_02",
+  auction = "Interface\\Minimap\\Tracking\\Auctioneer",
   lockpick = ICON .. "INV_Misc_Key_03",
   ammo = ICON .. "INV_Ammo_Arrow_02",
   anvil = ICON .. "INV_Hammer_20",
@@ -459,6 +460,19 @@ local function findAmmo(here)
     if b then c.lines[#c.lines + 1] = "Bullets for your level: " .. b end
   end
   return list
+end
+-- auctioneers: kind "neutral" = the goblins' houses both sides use (ForeverDB nfac "AH": Booty Bay,
+-- Gadgetzan, Everlook), "faction" = your own side's, nil = any
+function C.FindAuction(here, kind)
+  local DB = D.db
+  local me = I.player.faction
+  return sortCands(npcCands(byService.auction, here, function(c, _, id)
+    local f = DB.nfac and DB.nfac[id]
+    local neutral = type(f) == "string" and f:find("A", 1, true) and f:find("H", 1, true)
+    if kind == "neutral" and not neutral then return false end
+    if kind == "faction" and (neutral or not (type(f) == "string" and f:find(me, 1, true))) then return false end
+    c.tags[#c.tags + 1] = neutral and "neutral" or ((me == "H" and "Horde") or "Alliance")
+  end), here)
 end
 local function findClass(here)
   local caps = (D.db.spf or {}).ClassTrainerCaps or {}
@@ -967,7 +981,8 @@ function C:Queries()
       info = function() return C.LockpickLines() end })
   list[#list + 1] = q("mail", "Mailbox", C.ICONS.mail, findMail, { kw = "mail mailbox post" })
   list[#list + 1] = q("bank", "Banker", C.ICONS.bank, function(here) return sortCands(npcCands(byService.bank, here), here) end, { kw = "bank banker vault" })
-  list[#list + 1] = q("auction", "Auctioneer", C.ICONS.item, function(here) return sortCands(npcCands(byService.auction, here), here) end, { kw = "auction house ah auctioneer" })
+  list[#list + 1] = q("auction", "Auction house", C.ICONS.auction, function(here) return C.FindAuction(here) end,
+    { quick = true, kw = "auction house ah auctioneer neutral goblin" })
   -- profession trainers: any, and by rank
   local icons = (D.db.spf or {}).ProfessionIcons or {}
   for line, prof in pairs(C.SKILLS) do

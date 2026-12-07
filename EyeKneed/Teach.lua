@@ -467,7 +467,7 @@ local function flightCand(n)
 end
 -- a small yes / no question of EyeKneed's own
 local ask
-function TE:Confirm(text, yes, onYes, onClose)
+function TE:Confirm(text, yes, onYes, onClose, noText, onNo)
   if not ask then
     ask = CreateFrame("Frame", "EyeKneedAsk", UIParent)
     ask:SetSize(330, 112)
@@ -483,7 +483,7 @@ function TE:Confirm(text, yes, onYes, onClose)
     ask.text:SetJustifyH("CENTER")
     ask.no = T.Button(ask, "No", 90, 22)
     ask.no:SetPoint("BOTTOMLEFT", ask, "BOTTOM", 6, 12)
-    ask.no:SetScript("OnClick", function() ask:Hide() end)
+    ask.no:SetScript("OnClick", function() local f = ask.noFn; ask:Hide(); if f then f() end end)
     ask.yes = T.Button(ask, "Yes", 120, 22)
     ask.yes:SetPoint("BOTTOMRIGHT", ask, "BOTTOM", -6, 12)
     ask.yes:SetScript("OnClick", function() ask:Hide(); if ask.fn then ask.fn() end end)
@@ -492,7 +492,9 @@ function TE:Confirm(text, yes, onYes, onClose)
   ask:SetScript("OnHide", function() local f = ask.onClose; ask.onClose = nil; if f then f() end end)
   ask.text:SetText(text)
   ask.yes:SetText(yes or "Yes")
-  ask.fn = onYes
+  ask.no:SetText(noText or "No")
+  ask.no:SetWidth(noText and 120 or 90)
+  ask.fn, ask.noFn = onYes, onNo
   ask.onClose = onClose
   ask:SetHeight(math.max(112, (ask.text:GetStringHeight() or 40) + 62))
   ask:Show()
@@ -650,6 +652,28 @@ function TE:ShowStable(c)
   open(c, PET, join(parts), list)
 end
 
+-- ------------------------------------------------------------------ which auction house
+-- the goblins' (neutral: both sides, its own prices) or your side's: then the way to the nearest
+function TE:AskAuction(c)
+  local side = I.player.faction == "H" and "Horde" or "Alliance"
+  local function go(kind)
+    local here = D:PlayerPos()
+    local list = I.Catalog.FindAuction(here, kind)
+    -- (the quickest to get to, flights and boats counted - not the nearest as the crow flies)
+    local best, bt = list[1], nil
+    for i = 1, math.min(6, #list) do
+      local c2 = list[i]
+      local ok, secs = pcall(I.Travel.Estimate, I.Travel, here, c2.pt)
+      if ok and type(secs) == "number" and (not bt or secs < bt) then best, bt = c2, secs end
+    end
+    if not best then I:Print("No " .. (kind == "neutral" and "neutral" or side) .. " auction house found.") return end
+    if I.Menu then I.Menu:Close() end
+    I:Go(best, "guide")
+  end
+  TE:Confirm("Which auction house?\n\n|cff" .. T.HEX.gold .. "Neutral|r: Booty Bay, Gadgetzan, Everlook - both sides trade there.\n|cff"
+    .. T.HEX.gold .. side .. "|r: your own side's.", "Neutral", function() go("neutral") end, nil, side, function() go("faction") end)
+end
+
 -- ------------------------------------------------------------------ what a click on a row shows
 -- "teach" (a trainer), "sell" (a vendor), "fly" (a flight master), "stable" (a hunter at a stable
 -- master); nothing for anyone else
@@ -666,6 +690,7 @@ function TE.Kinds(c)
   if c.node then k[#k + 1] = "fly" return k end
   if TE.IsTrainer(c) then k[#k + 1] = "teach" end
   if c.id and c.key and c.key:sub(1, 1) == "c" then
+    if I.Catalog.Is("auction", c.id) then k[#k + 1] = "auction" end
     -- (your stable: hunters only)
     if I.player.class == "HUNTER" and I.Catalog.Is("stable", c.id) then k[#k + 1] = "stable" end
     local st = I.Catalog.StockOf(c.id)
@@ -673,8 +698,8 @@ function TE.Kinds(c)
   end
   return k
 end
-local OPEN = { teach = "Show", sell = "ShowStock", fly = "ShowFlights", stable = "ShowStable" }
-TE.LABEL = { teach = "Show What They Can Teach Me", sell = "Show What They Sell", fly = "Show Flight Paths", stable = "Show My Stable" }
+local OPEN = { teach = "Show", sell = "ShowStock", fly = "ShowFlights", stable = "ShowStable", auction = "AskAuction" }
+TE.LABEL = { teach = "Show What They Can Teach Me", sell = "Show What They Sell", fly = "Show Flight Paths", stable = "Show My Stable", auction = "Neutral or faction auction house..." }
 -- a left-click: the first thing he does; an innkeeper shows nothing (user's rule)
 -- (unless you came for what she sells: the Food & water row, an item search)
 function TE.ClickKind(c, shopping)
