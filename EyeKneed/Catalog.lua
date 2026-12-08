@@ -1262,6 +1262,66 @@ local function score(hay, words, whole)
   if hay:sub(1, #whole) == whole then s = s + 4 end
   return s - #hay / 200
 end
+-- ------------------------------------------------------------------ rows made from an item / a person
+-- (search results, favourites and the shopping list all make them the same way; `spec` says how to make
+-- the row again later: { kind = "q" / "item" / "drop" / "npc", id })
+local function itemIcon(id)
+  return (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or C.ICONS.item
+end
+function C.ItemName(id)
+  local row = D.db.item and D.db.item[id]
+  if row and row[1] then return row[1] end
+  local n = GetItemInfo and GetItemInfo(id)
+  return (type(n) == "string" and not I.Secret(n)) and n or ("Item " .. tostring(id))
+end
+function C.BuyQuery(id)
+  if not (D.db.vend and D.db.vend[id]) then return nil end
+  return q("item" .. id, "Buy: " .. C.ItemName(id), itemIcon(id), findItem(id), { itemID = id, spec = { kind = "item", id = id } })
+end
+function C.DropQuery(id)
+  local drops = D.db.drop and D.db.drop[id]
+  if not (drops and #drops > 0) then return nil end
+  return q("drop" .. id, "Kill for: " .. C.ItemName(id), itemIcon(id), findDrop(id),
+    { itemID = id, spec = { kind = "drop", id = id }, kw = "farm drop loot kill", info = function()
+      return { ("Creatures up to level %d (yours + %d) that drop it - the nearest with the best chance first."):format((I.player.level or 1) + DROP_ABOVE, DROP_ABOVE) }
+    end })
+end
+function C.NpcQuery(id)
+  local n = D:NPC(id)
+  if not n then return nil end
+  return q("npc" .. id, n[1] .. (n[2] and ("  <" .. n[2] .. ">") or ""), C.ICONS.npc,
+    function(here) return sortCands(npcCands({ id }, here), here) end, { npcID = id, spec = { kind = "npc", id = id } })
+end
+-- a row again from what was saved of it (favourites)
+function C.FromSpec(s)
+  if type(s) ~= "table" then return nil end
+  if s.kind == "q" then
+    local e = C:Get(s.id)
+    if not e and I.Prof and I.Prof.Queries then
+      for _, p in ipairs(I.Prof.Queries() or {}) do if p.id == s.id then e = p end end
+    end
+    return e
+  elseif s.kind == "item" then return C.BuyQuery(s.id)
+  elseif s.kind == "drop" then return C.DropQuery(s.id)
+  elseif s.kind == "npc" then return C.NpcQuery(s.id) end
+end
+function C.SpecOf(e)
+  if not e then return nil end
+  if e.spec then return e.spec end
+  if e.id then return { kind = "q", id = e.id } end
+end
+-- can it go through the auction house? (not soulbound on pick-up, not a quest item; unknown = yes)
+function C.CanAuction(id)
+  local full = _G.ForeverDBFull and _G.ForeverDBFull.iinfo
+  local info = full and full[id]
+  local bond = type(info) == "table" and tonumber(info[1]) or nil
+  if not bond and GetItemInfo then
+    local ok, _, _, _, _, _, _, _, _, _, _, _, _, _, b = pcall(GetItemInfo, id)
+    if ok and type(b) == "number" and not I.Secret(b) then bond = b end
+  end
+  return not (bond == 1 or bond == 4)
+end
+
 function C:Search(text, limit)
   local whole = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   local words = {}
@@ -1315,25 +1375,13 @@ function C:Search(text, limit)
   for k = 1, math.min(limit, #hits) do
     local e = hits[k][1]
     if e.item then
-      local id = e.item
-      local name = D.db.item[id][1]
-      local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or C.ICONS.item
-      local sold = D.db.vend and D.db.vend[id]
-      local drops = D.db.drop and D.db.drop[id]
       -- (sold somewhere: "Buy" first - the easy way - then what to kill for it)
-      if sold then out[#out + 1] = q("item" .. id, "Buy: " .. name, icon, findItem(id), { itemID = id }) end
-      if drops and #drops > 0 then
-        out[#out + 1] = q("drop" .. id, "Kill for: " .. name, icon, findDrop(id),
-          { itemID = id, kw = "farm drop loot kill", info = function()
-            return { ("Creatures up to level %d (yours + %d) that drop it - the nearest with the best chance first."):format((I.player.level or 1) + DROP_ABOVE, DROP_ABOVE) }
-          end })
-      end
+      local b, d = C.BuyQuery(e.item), C.DropQuery(e.item)
+      if b then out[#out + 1] = b end
+      if d then out[#out + 1] = d end
       e = nil
     elseif e.npc then
-      local id = e.npc
-      local n = D:NPC(id)
-      e = q("npc" .. id, n[1] .. (n[2] and ("  <" .. n[2] .. ">") or ""), C.ICONS.npc,
-        function(here) return sortCands(npcCands({ id }, here), here) end, { npcID = id })
+      e = C.NpcQuery(e.npc)
     end
     if e then out[#out + 1] = e end
   end

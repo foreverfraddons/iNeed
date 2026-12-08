@@ -26,6 +26,8 @@ Track.lua
 Guide.lua
 Menu.lua
 Teach.lua
+Shop.lua
+Prices.lua
 Layout.lua
 Ellesmere.lua
 Intro.lua

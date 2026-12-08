@@ -5,8 +5,8 @@ local ADDON = ...
 local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
-I.version = "1.6.15"
-I.REV = 36
+I.version = "1.6.2"
+I.REV = 37
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- WoW 12 "secret" values (GUIDs / names in some situations): never touch them as strings

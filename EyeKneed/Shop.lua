@@ -1,0 +1,465 @@
+-- EyeKneed shopping list and favourites (user 2026-12-08).
+-- Shopping list: anything that can go through the auction house is put on it from a row's right-click
+-- menu, with how many you want. The cart at the bottom of the list opens it; "Take me to an auction house"
+-- guides you to the quickest one to reach. When an auction house window opens, the list opens as a page
+-- beside it: each row searches the auction house for its item (and opens its offers, cheapest first);
+-- what you buy is counted off (commodities and single auctions bought there, or marked by hand), and
+-- "Never mind" takes an item off. Favourites: any row can be starred; the star beside the search box
+-- shows them. Saved in EyeKneedDB.shop / EyeKneedDB.favs (account-wide).
+local I = EyeKneed
+local T = I.T
+local D = I.Data
+local S = {}
+I.Shop = S
+
+local CART = I.MEDIA .. "cart"
+local STAR = I.MEDIA .. "star"
+S.CART, S.STAR = CART, STAR
+
+local function db()
+  I.db.shop = I.db.shop or {}
+  I.db.favs = I.db.favs or {}
+  return I.db
+end
+local function changed() I:Fire("IN_SHOP_CHANGED") end
+
+-- ------------------------------------------------------------------ favourites
+local function sameSpec(a, b) return a and b and a.kind == b.kind and a.id == b.id end
+function S.IsFav(spec)
+  for _, f in ipairs(db().favs) do if sameSpec(f, spec) then return true end end
+  return false
+end
+function S.ToggleFav(spec)
+  if not spec then return end
+  local favs = db().favs
+  for i, f in ipairs(favs) do
+    if sameSpec(f, spec) then table.remove(favs, i); I:Fire("IN_FAVS_CHANGED") return false end
+  end
+  favs[#favs + 1] = { kind = spec.kind, id = spec.id }
+  I:Fire("IN_FAVS_CHANGED")
+  return true
+end
+-- the favourite rows, made again from what was saved (a row that can't be made any more is skipped)
+function S.FavQueries()
+  local out = {}
+  for _, f in ipairs(db().favs) do
+    local ok, e = pcall(I.Catalog.FromSpec, f)
+    if ok and e then out[#out + 1] = e end
+  end
+  return out
+end
+
+-- ------------------------------------------------------------------ the list
+-- entries: { item, want, got, added }
+function S.List() return db().shop end
+function S.Find(item)
+  for i, e in ipairs(db().shop) do if e.item == item then return e, i end end
+end
+function S.Done(e) return (e.got or 0) >= (e.want or 1) end
+function S.Open()                                   -- how many still to buy
+  local n = 0
+  for _, e in ipairs(db().shop) do if not S.Done(e) then n = n + 1 end end
+  return n
+end
+function S.Add(item, want)
+  if not item then return end
+  local e = S.Find(item)
+  if e then
+    e.want = (e.want or 1) + (want or 1)
+  else
+    e = { item = item, want = want or 1, got = 0, added = time and time() or 0 }
+    table.insert(db().shop, e)
+  end
+  I:Print(("On your shopping list: %s x%d."):format(I.Catalog.ItemName(item), e.want))
+  changed()
+  return e
+end
+function S.Remove(item)
+  local _, i = S.Find(item)
+  if i then table.remove(db().shop, i); changed() end
+end
+function S.SetWant(item, n)
+  local e = S.Find(item)
+  if e then e.want = math.max(1, math.min(9999, n)); changed() end
+end
+-- bought: counted off; when it is all there the row is ticked
+function S.Bought(item, n)
+  local e = S.Find(item)
+  if not e or not n or n <= 0 then return end
+  local was = S.Done(e)
+  e.got = math.min(e.want, (e.got or 0) + n)
+  if S.Done(e) and not was then
+    I:Print(("Ticked off your shopping list: %s."):format(I.Catalog.ItemName(item)))
+    if I.db.sound ~= false and PlaySound then pcall(PlaySound, 878) end
+  end
+  changed()
+end
+function S.Tick(item)
+  local e = S.Find(item)
+  if not e then return end
+  if S.Done(e) then e.got = 0 else e.got = e.want end
+  changed()
+end
+function S.ClearBought()
+  local keep = {}
+  for _, e in ipairs(db().shop) do if not S.Done(e) then keep[#keep + 1] = e end end
+  db().shop = keep
+  changed()
+end
+-- the next thing still to buy (after `after`, wrapping)
+function S.Next(after)
+  local list = db().shop
+  local start = 1
+  if after then for i, e in ipairs(list) do if e.item == after then start = i + 1 end end end
+  for k = 0, #list - 1 do
+    local e = list[((start - 1 + k) % #list) + 1]
+    if not S.Done(e) then return e end
+  end
+end
+
+-- ------------------------------------------------------------------ to an auction house
+-- the quickest one to reach (flights / boats counted), either kind; then search on arrival
+function S.GoToAuction(item)
+  local here = D:PlayerPos()
+  if not here then return end
+  local list = I.Catalog.FindAuction(here) or {}
+  local best, bt = list[1], nil
+  for i = 1, math.min(6, #list) do
+    local ok, secs = pcall(I.Travel.Estimate, I.Travel, here, list[i].pt)
+    if ok and type(secs) == "number" and (not bt or secs < bt) then best, bt = list[i], secs end
+  end
+  if not best then I:Print("No auction house found.") return end
+  S.pending = item or (S.Next() and S.Next().item)
+  if I.Menu then I.Menu:Close() end
+  I:Go(best, "guide")
+end
+
+-- ------------------------------------------------------------------ the auction house
+local AH = {}
+S.AH = AH
+local function ahFrame() return rawget(_G, "AuctionHouseFrame") end
+function AH.IsOpen() local f = ahFrame(); return f and f:IsShown() or false end
+-- search the auction house for an item: its name in the search bar, and when the results come in the
+-- item's own offers are opened (the game lists those cheapest first)
+function AH.Search(item)
+  local f = ahFrame()
+  if not (f and f:IsShown()) then return false end
+  AH.want = item
+  AH.cur = item
+  local name = I.Catalog.ItemName(item)
+  pcall(function()
+    if f.SetDisplayMode and AuctionHouseFrameDisplayMode and AuctionHouseFrameDisplayMode.Buy then
+      f:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
+    end
+  end)
+  local bar = f.SearchBar
+  local ok = pcall(function()
+    if bar.SearchBox then bar.SearchBox:SetText(name) end
+    if bar.StartSearch then bar:StartSearch()
+    elseif bar.SearchButton then bar.SearchButton:Click() end
+  end)
+  if not ok and C_AuctionHouse and C_AuctionHouse.SendBrowseQuery then
+    pcall(C_AuctionHouse.SendBrowseQuery, { searchString = name, sorts = { { sortOrder = 0, reverseSort = false } },
+      filters = {}, itemClassFilters = {} })
+  end
+  if S.page then S.page:Refresh() end
+  return true
+end
+-- the browse results are in: open the wanted item's offers
+I:On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", function()
+  local want = AH.want
+  if not (want and C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then return end
+  local ok, results = pcall(C_AuctionHouse.GetBrowseResults)
+  if not ok or type(results) ~= "table" then return end
+  for _, r in ipairs(results) do
+    if r.itemKey and r.itemKey.itemID == want then
+      AH.want = nil
+      local f = ahFrame()
+      if f and f.SelectBrowseResult then pcall(f.SelectBrowseResult, f, r) end
+      return
+    end
+  end
+end)
+
+-- what you buy there, counted off the list
+local hooked
+local bids = {}
+local function hookAH()
+  if hooked or not C_AuctionHouse then return end
+  hooked = true
+  if C_AuctionHouse.StartCommoditiesPurchase then
+    hooksecurefunc(C_AuctionHouse, "StartCommoditiesPurchase", function(itemID, quantity)
+      AH.commodity = { item = itemID, n = quantity }
+    end)
+  end
+  if C_AuctionHouse.SendSearchQuery then
+    hooksecurefunc(C_AuctionHouse, "SendSearchQuery", function(itemKey)
+      if type(itemKey) == "table" and itemKey.itemID then AH.cur = itemKey.itemID end
+    end)
+  end
+  if C_AuctionHouse.PlaceBid then
+    hooksecurefunc(C_AuctionHouse, "PlaceBid", function(auctionID)
+      local item, n = AH.cur, 1
+      -- (how many are in that auction: its row in the item's offers)
+      pcall(function()
+        local key = C_AuctionHouse.MakeItemKey and C_AuctionHouse.MakeItemKey(item)
+        local cnt = key and C_AuctionHouse.GetNumItemSearchResults(key) or 0
+        for i = 1, cnt do
+          local info = C_AuctionHouse.GetItemSearchResultInfo(key, i)
+          if info and info.auctionID == auctionID then n = info.quantity or 1; item = (info.itemKey and info.itemKey.itemID) or item end
+        end
+      end)
+      if item then bids[auctionID] = { item = item, n = n } end
+    end)
+  end
+end
+I:On("COMMODITY_PURCHASE_SUCCEEDED", function()
+  local c = AH.commodity
+  AH.commodity = nil
+  if c then S.Bought(c.item, c.n) end
+end)
+I:On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(auctionID)
+  local b = bids[auctionID]
+  bids[auctionID] = nil
+  if b then S.Bought(b.item, b.n) end
+end)
+I:On("AUCTION_HOUSE_SHOW", function()
+  hookAH()
+  S.ShowPage(true)
+  -- (guided here for something: search it at once; else the first thing still to buy)
+  local item = S.pending or (S.Next() and S.Next().item)
+  S.pending = nil
+  if item then I.After(0.6, function() AH.Search(item) end) end
+end)
+I:On("AUCTION_HOUSE_CLOSED", function() AH.cur, AH.want = nil, nil; if S.page then S.page:Hide() end end)
+
+-- ------------------------------------------------------------------ the list window / the auction house page
+local ROWS, ROW_H, W = 9, 34, 330
+local function itemLink(id)
+  local _, link = GetItemInfo and GetItemInfo(id)
+  if type(link) == "string" and not I.Secret(link) then return link end
+  return ("item:%d"):format(id)
+end
+local function smallButton(parent, text, w, tip)
+  local b = T.Button(parent, text, w, 18, true)
+  b.tip = tip
+  return b
+end
+local function build()
+  local f = CreateFrame("Frame", "EyeKneedShop", UIParent)
+  S.page = f
+  f:SetSize(W, 92 + ROWS * ROW_H)
+  f:SetFrameStrata("DIALOG")
+  f:SetClampedToScreen(true)
+  f:EnableMouse(true)
+  f:SetMovable(true)
+  f:RegisterForDrag("LeftButton")
+  f:SetScript("OnDragStart", function(s) if not s.docked then s:StartMoving() end end)
+  f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing() end)
+  T.Panel(f, true)
+  if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedShop") end
+  f.icon = f:CreateTexture(nil, "ARTWORK")
+  f.icon:SetTexture(CART)
+  f.icon:SetSize(18, 18)
+  f.icon:SetPoint("TOPLEFT", 12, -10)
+  f.icon:SetVertexColor(T.rgba(T.c.gold))
+  f.title = T.Text(f, 14, T.c.gold)
+  f.title:SetPoint("LEFT", f.icon, "RIGHT", 6, 0)
+  f.title:SetText("EyeKneed: Shopping list")
+  local close = CreateFrame("Button", nil, f)
+  close:SetSize(20, 20)
+  close:SetPoint("TOPRIGHT", -8, -8)
+  close.x = T.Text(close, 15, T.c.dim)
+  close.x:SetPoint("CENTER")
+  close.x:SetText("x")
+  close:SetScript("OnClick", function() f:Hide() end)
+  f.sub = T.Text(f, 10, T.c.dim)
+  f.sub:SetPoint("TOPLEFT", 12, -32)
+  f.sub:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+  f.sub:SetJustifyH("LEFT")
+  f.offset = 0
+  f.rows = {}
+  for i = 1, ROWS do
+    local r = CreateFrame("Button", nil, f)
+    r:SetSize(W - 20, ROW_H - 4)
+    r:SetPoint("TOPLEFT", 10, -48 - (i - 1) * ROW_H)
+    r.bg = T.RFill(r, "bg2S")
+    T.Border(r, T.c.line)
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetSize(24, 24)
+    r.icon:SetPoint("LEFT", 4, 0)
+    r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    r.check = r:CreateTexture(nil, "OVERLAY")
+    r.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+    r.check:SetSize(22, 22)
+    r.check:SetPoint("CENTER", r.icon, "CENTER")
+    r.name = T.Text(r, 11, T.c.text)
+    r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 6, 0)
+    r.name:SetPoint("RIGHT", r, "RIGHT", -174, 0)
+    r.name:SetJustifyH("LEFT")
+    r.name:SetWordWrap(false)
+    r.count = T.Text(r, 10, T.c.dim)
+    r.count:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 6, 0)
+    r.count:SetPoint("RIGHT", r, "RIGHT", -174, 0)
+    r.count:SetJustifyH("LEFT")
+    r.count:SetWordWrap(false)
+    -- quantity: - / +
+    r.minus = smallButton(r, "-", 18, "One fewer")
+    r.minus:SetPoint("RIGHT", r, "RIGHT", -150, 0)
+    r.plus = smallButton(r, "+", 18, "One more (Shift: 5 more)")
+    r.plus:SetPoint("LEFT", r.minus, "RIGHT", 2, 0)
+    r.minus:SetScript("OnClick", function() if r.e then S.SetWant(r.e.item, (r.e.want or 1) - 1) end end)
+    r.plus:SetScript("OnClick", function() if r.e then S.SetWant(r.e.item, (r.e.want or 1) + (IsShiftKeyDown and IsShiftKeyDown() and 5 or 1)) end end)
+    r.search = smallButton(r, "Search", 56, "Search the auction house for it - its offers open cheapest first")
+    r.search:SetPoint("RIGHT", r, "RIGHT", -70, 0)
+    r.search:SetScript("OnClick", function() if r.e then AH.Search(r.e.item) end end)
+    r.tick = smallButton(r, "Got it", 46, "Tick it off (click again to put it back)")
+    r.tick:SetPoint("RIGHT", r, "RIGHT", -22, 0)
+    r.tick:SetScript("OnClick", function() if r.e then S.Tick(r.e.item) end end)
+    r.drop = CreateFrame("Button", nil, r)
+    r.drop:SetSize(18, 18)
+    r.drop:SetPoint("RIGHT", r, "RIGHT", -3, 0)
+    r.drop.x = T.Text(r.drop, 13, T.c.dim)
+    r.drop.x:SetPoint("CENTER")
+    r.drop.x:SetText("x")
+    r.drop:SetScript("OnEnter", function(s) GameTooltip:SetOwner(s, "ANCHOR_TOP"); GameTooltip:SetText("Never mind - take it off the list", 1, 1, 1); GameTooltip:Show() end)
+    r.drop:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r.drop:SetScript("OnClick", function() if r.e then S.Remove(r.e.item) end end)
+    r:SetScript("OnEnter", function(s)
+      if not s.e then return end
+      GameTooltip:SetOwner(s, "ANCHOR_LEFT")
+      local ok = pcall(GameTooltip.SetHyperlink, GameTooltip, itemLink(s.e.item))
+      if not ok then GameTooltip:SetText(I.Catalog.ItemName(s.e.item), 1, 1, 1) end
+      GameTooltip:AddLine(("Want %d, have %d bought."):format(s.e.want or 1, s.e.got or 0), 0.88, 0.69, 0.29)
+      local pr = I.Prices and I.Prices.Get(s.e.item)
+      if pr then
+        local left = math.max(0, (s.e.want or 1) - (s.e.got or 0))
+        if left > 1 then GameTooltip:AddLine(("About %s for the %d still to buy (at the lowest price)."):format(I.Money(pr.min * left), left), 1, 1, 1) end
+      end
+      GameTooltip:AddLine("Shift-click: link it in chat", 0.6, 0.6, 0.6)
+      GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r:SetScript("OnClick", function(s)
+      if s.e and IsShiftKeyDown and IsShiftKeyDown() and ChatEdit_InsertLink then ChatEdit_InsertLink(itemLink(s.e.item)) end
+    end)
+    r:EnableMouseWheel(true)
+    r:SetScript("OnMouseWheel", function(_, d) f:Scroll(d) end)
+    f.rows[i] = r
+  end
+  f:EnableMouseWheel(true)
+  f:SetScript("OnMouseWheel", function(_, d) f:Scroll(d) end)
+  -- bottom: to an auction house / the next one / clear the ticked ones
+  f.go = T.Button(f, "Take me to an auction house", 190, 22, true)
+  f.go:SetPoint("BOTTOMLEFT", 10, 10)
+  f.go.tip = "Guides you to the auction house that's quickest to reach; when its window opens, the next thing on your list is searched."
+  f.go:SetScript("OnClick", function() S.GoToAuction() end)
+  f.nextBtn = T.Button(f, "Search next", 190, 22, true)
+  f.nextBtn:SetPoint("BOTTOMLEFT", 10, 10)
+  f.nextBtn.tip = "Search the next thing still to buy."
+  f.nextBtn:SetScript("OnClick", function()
+    local e = S.Next(AH.cur)
+    if e then AH.Search(e.item) end
+  end)
+  f.clear = T.Button(f, "Clear ticked", 106, 22, true)
+  f.clear:SetPoint("BOTTOMRIGHT", -10, 10)
+  f.clear:SetScript("OnClick", function() S.ClearBought() end)
+  f.empty = T.Text(f, 11, T.c.dim)
+  f.empty:SetPoint("TOPLEFT", 14, -60)
+  f.empty:SetWidth(W - 28)
+  f.empty:SetWordWrap(true)
+  f.empty:SetJustifyH("LEFT")
+  f.empty:SetText("Nothing on your list yet. Right-click an item in EyeKneed's list (search for it by name) and pick \"Add to shopping list\".")
+
+  function f:Scroll(d)
+    local n = #S.List()
+    local o = math.max(0, math.min(math.max(0, n - ROWS), self.offset - d))
+    if o ~= self.offset then self.offset = o; self:Refresh() end
+  end
+  function f:Refresh()
+    local list = S.List()
+    -- (still to buy first, ticked ones after)
+    local sorted = {}
+    for _, e in ipairs(list) do if not S.Done(e) then sorted[#sorted + 1] = e end end
+    for _, e in ipairs(list) do if S.Done(e) then sorted[#sorted + 1] = e end end
+    self.offset = math.max(0, math.min(self.offset, math.max(0, #sorted - ROWS)))
+    local atAH = AH.IsOpen()
+    for i, r in ipairs(self.rows) do
+      local e = sorted[self.offset + i]
+      r.e = e
+      if e then
+        local done = S.Done(e)
+        r.icon:SetTexture((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(e.item)) or 134400)
+        r.icon:SetDesaturated(done)
+        r.check:SetShown(done)
+        r.name:SetText(I.Catalog.ItemName(e.item))
+        r.name:SetTextColor(T.rgba(done and T.c.dim or (e.item == AH.cur and atAH and T.c.gold) or T.c.text))
+        local pr = I.Prices and I.Prices.Get(e.item)
+        r.count:SetText(("%d / %d"):format(e.got or 0, e.want or 1) .. (pr and not done and ("   " .. I.Money(pr.min) .. " each") or ""))
+        r.search:SetShown(atAH and not done)
+        r.minus:SetShown(not done); r.plus:SetShown(not done)
+        r.tick.label:SetText(done and "Undo" or "Got it")
+        T.SetBorderColor(r, T.rgba((e.item == AH.cur and atAH) and T.c.accent or T.c.line))
+        r:Show()
+      else
+        r:Hide()
+      end
+    end
+    local open = S.Open()
+    self.empty:SetShown(#list == 0)
+    self.sub:SetText(#list == 0 and "" or (open > 0 and ("%d to buy%s"):format(open, atAH and " - Search opens its offers, cheapest first" or "")
+      or "All bought."))
+    self.go:SetShown(not atAH)
+    self.nextBtn:SetShown(atAH and open > 0)
+    self.clear:SetShown(#list - open > 0)
+  end
+  f:SetScript("OnShow", function(s) s:Refresh() end)
+  f:Hide()
+  return f
+end
+function S.Frame() return S.page or build() end
+-- beside the auction house window (docked) or on its own
+function S.ShowPage(atAH)
+  local f = S.Frame()
+  f:ClearAllPoints()
+  local ah = ahFrame()
+  if atAH and ah and ah:IsShown() then
+    f.docked = true
+    f:SetPoint("TOPLEFT", ah, "TOPRIGHT", 4, 0)
+  else
+    f.docked = nil
+    f:SetPoint("CENTER", UIParent, "CENTER", 260, 40)
+  end
+  f:Show()
+  f:Refresh()
+end
+function S.Toggle()
+  local f = S.Frame()
+  if f:IsShown() then f:Hide() else S.ShowPage(AH.IsOpen()) end
+end
+I:On("IN_SHOP_CHANGED", function() if S.page and S.page:IsShown() then S.page:Refresh() end end)
+I:On("IN_PRICES", function() if S.page and S.page:IsShown() then S.page:Refresh() end end)
+
+-- a tab on the auction house window's edge to bring the page back when you closed it
+I:On("AUCTION_HOUSE_SHOW", function()
+  local ah = ahFrame()
+  if not ah or S.tab then return end
+  local b = CreateFrame("Button", "EyeKneedShopTab", ah)
+  S.tab = b
+  b:SetSize(32, 32)
+  b:SetPoint("TOPLEFT", ah, "TOPRIGHT", 2, -40)
+  T.Panel(b, true)
+  b.icon = b:CreateTexture(nil, "ARTWORK")
+  b.icon:SetTexture(CART)
+  b.icon:SetSize(20, 20)
+  b.icon:SetPoint("CENTER")
+  b.icon:SetVertexColor(T.rgba(T.c.gold))
+  b:SetScript("OnClick", function() S.Toggle() end)
+  b:SetScript("OnEnter", function(s) GameTooltip:SetOwner(s, "ANCHOR_RIGHT"); GameTooltip:SetText("EyeKneed: Shopping list", 1, 0.82, 0); GameTooltip:Show() end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- (under the page while it is open)
+  S.Frame():HookScript("OnShow", function() b:SetShown(not S.page.docked) end)
+  S.Frame():HookScript("OnHide", function() if ah:IsShown() then b:Show() end end)
+end)
+
+I:Command("shop", "your shopping list", function() S.Toggle() end)

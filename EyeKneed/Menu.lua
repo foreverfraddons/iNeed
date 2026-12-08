@@ -61,6 +61,8 @@ local function rebuild()
     for _, c in ipairs(cands(view.query)) do
       list[#list + 1] = { title = who(c), l1 = where(c), icon = view.query.icon, cand = c }
     end
+  elseif view.mode == "favs" and I.Shop then
+    for _, qr in ipairs(I.Shop.FavQueries()) do list[#list + 1] = { title = qr.label, icon = qr.icon, query = qr } end
   else
     local qs
     local text = menu and menu.search:GetText() or ""
@@ -105,7 +107,7 @@ local function tipFor(r)
     GameTooltip:AddLine("Drag up / down: move this row", 0.6, 0.6, 0.6)
     GameTooltip:AddLine("Slide left: hide this row", 0.6, 0.6, 0.6)
   end
-  if c then GameTooltip:AddLine("Right-click: more" .. (e.query and " (other choices nearby)" or ""), 0.6, 0.6, 0.6) end
+  if c or e.query then GameTooltip:AddLine("Right-click: more" .. (e.query and " (favourite, shopping list, other choices nearby)" or ""), 0.6, 0.6, 0.6) end
   GameTooltip:Show()
 end
 local function paint()
@@ -160,7 +162,12 @@ local function paint()
   for i = ROWS + 1, MAXROWS do if rows[i] then rows[i].entry = nil; rows[i]:Hide() end end
   -- the head of the "other choices" view: back, what it is, what it needs
   local top = 40
-  if view.mode == "cands" and view.query then
+  if view.mode == "favs" then
+    menu.back:Show()
+    menu.head:SetText("|T" .. I.Shop.STAR .. ":14:14:0:0:64:64:0:64:0:64:224:176:74|t Favourites")
+    menu.head:Show(); menu.info:Hide()
+    top = top + 22
+  elseif view.mode == "cands" and view.query then
     menu.back:Show()
     menu.head:SetText(view.query.label)
     local info = ""
@@ -187,7 +194,8 @@ local function paint()
     menu.stop:Show()
   else
     menu.stop:Hide()
-    if #list == 0 then menu.foot:SetText("Nothing found. Try fewer words.")
+    if #list == 0 and view.mode == "favs" then menu.foot:SetText("No favourites yet: right-click a row, Add to favourites.")
+    elseif #list == 0 then menu.foot:SetText("Nothing found. Try fewer words.")
     elseif #list > ROWS then menu.foot:SetText(("%d-%d of %d  -  scroll for more"):format(view.offset + 1, view.offset + shown, #list))
     else menu.foot:SetText("Search: expert leatherworking, banker, mailbox, an item, a name") end
   end
@@ -196,6 +204,16 @@ local function paint()
   local n = 0
   for _, q in ipairs(C:Quick(true)) do if C.IsHidden(q) then n = n + 1 end end
   menu.hiddenBtn.count:SetText(n > 0 and n or "")
+  if menu.star then
+    local on = view.mode == "favs"
+    menu.star.icon:SetVertexColor(T.rgba(on and T.c.gold or T.c.dim))
+    menu.star.icon:SetAlpha(on and 1 or 0.8)
+  end
+  if menu.cart and I.Shop then
+    local open = I.Shop.Open()
+    menu.cart.count:SetText(open > 0 and open or "")
+    menu.cart.icon:SetVertexColor(T.rgba(open > 0 and T.c.gold or T.c.dim))
+  end
   menu.hiddenBtn.icon:SetDesaturated(n == 0)
   menu.hiddenBtn.icon:SetAlpha(n == 0 and 0.55 or 1)
 end
@@ -286,7 +304,7 @@ local function makeRow(i)
     local others = e.query and function() view.mode, view.query, view.offset = "cands", e.query, 0; refresh() end or nil
     -- right-click: everything you can do with this one
     if button == "RightButton" then
-      if c and I.Teach then GameTooltip:Hide(); I.Teach:Context(c, others) end
+      if I.Teach and (c or e.query) then GameTooltip:Hide(); I.Teach:Context(c, others, e.query or view.query) end
       return
     end
     -- left-click: what he's for - a trainer's lessons, a vendor's goods, a flight master's flights, a
@@ -584,8 +602,33 @@ local function buildMenu()
   -- search
   local box = CreateFrame("EditBox", "EyeKneedSearchBox", menu)
   menu.search = box
-  box:SetSize(W - 16, 24)
+  box:SetSize(W - 44, 24)
   box:SetPoint("TOPLEFT", 8, -8)
+  -- favourites: the star beside the search box
+  local star = CreateFrame("Button", nil, menu)
+  menu.star = star
+  star:SetSize(24, 24)
+  star:SetPoint("LEFT", box, "RIGHT", 4, 0)
+  star.bg = T.RFill(star, "bg2")
+  T.Border(star, T.c.line)
+  star.icon = star:CreateTexture(nil, "ARTWORK")
+  star.icon:SetTexture(I.MEDIA .. "star")
+  star.icon:SetSize(16, 16)
+  star.icon:SetPoint("CENTER")
+  star:SetScript("OnClick", function()
+    if view.mode == "favs" then view.mode = "root" else view.mode, view.query = "favs", nil end
+    view.offset = 0
+    box:ClearFocus()
+    refresh()
+  end)
+  star:SetScript("OnEnter", function(s)
+    T.SetBorderColor(s, T.rgba(T.c.accent))
+    GameTooltip:SetOwner(s, "ANCHOR_TOP")
+    GameTooltip:SetText("Favourites", 1, 0.82, 0)
+    GameTooltip:AddLine("Right-click any row: Add to favourites.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  star:SetScript("OnLeave", function(s) T.SetBorderColor(s, T.rgba(T.c.line)); GameTooltip:Hide() end)
   box:SetAutoFocus(false)
   box:SetFont(T.FONT, 12, "")
   box:SetTextColor(T.rgba(T.c.text))
@@ -633,7 +676,7 @@ local function buildMenu()
   for i = 1, MAXROWS do makeRow(i) end
   menu.foot = T.Text(menu, 10, T.c.dim)
   menu.foot:SetPoint("BOTTOMLEFT", 12, 9)
-  menu.foot:SetPoint("RIGHT", menu, "RIGHT", -108, 0)
+  menu.foot:SetPoint("RIGHT", menu, "RIGHT", -134, 0)
   menu.foot:SetWordWrap(false)
   -- bottom right: settings, and beside it the list of the rows you've hidden
   local function iconButton(tex, tip)
@@ -665,8 +708,13 @@ local function buildMenu()
   menu.hiddenBtn.count = T.Text(menu.hiddenBtn, 10, T.c.text, "OUTLINE")
   menu.hiddenBtn.count:SetPoint("BOTTOMRIGHT", 3, -3)
   menu.hiddenBtn:SetScript("OnClick", function() GameTooltip:Hide(); showHidden() end)
+  menu.cart = iconButton(I.MEDIA .. "cart", "Shopping list: what you want from the auction house")
+  menu.cart:SetPoint("RIGHT", menu.hiddenBtn, "LEFT", -6, 0)
+  menu.cart.count = T.Text(menu.cart, 10, T.c.text, "OUTLINE")
+  menu.cart.count:SetPoint("BOTTOMRIGHT", 3, -3)
+  menu.cart:SetScript("OnClick", function() GameTooltip:Hide(); if I.Shop then I.Shop.Toggle() end end)
   menu.stop = T.Button(menu, "Stop", 46, 18)
-  menu.stop:SetPoint("RIGHT", menu.hiddenBtn, "LEFT", -6, 0)
+  menu.stop:SetPoint("RIGHT", menu.cart, "LEFT", -6, 0)
   menu.stop:SetScript("OnClick", function() TK:Stop("you"); paint() end)
   menu:Hide()
 end
@@ -699,7 +747,7 @@ function M:ApplyLook(quiet)
   if menu then
     menu:SetScale(lk.menuScale or 1)
     menu:SetWidth(W)
-    menu.search:SetSize(W - 16, 24)
+    menu.search:SetSize(W - 44, 24)
     menu.info:SetWidth(W - 22)
     for i = 1, MAXROWS do if rows[i] then layoutRow(rows[i]) end end
     if not quiet and menu:IsShown() then refresh() end
@@ -1066,6 +1114,10 @@ local function buildSettings()
   form.dropdown("Name plates for the light", ONOFF, function() return I.db.plates ~= false end, function(id) I.db.plates = id end)
   form.dropdown("Learn paths and flight times", ONOFF, function() return I.db.collect ~= false end, function(id) I.db.collect = id end)
   form.y = form.y - 4
+  form.head("Auction house")
+  form.dropdown("Scan it when you open it", ONOFF, function() return I.db.ahscan ~= false end, function(id) I.db.ahscan = id end)
+  form.dropdown("Prices in item tooltips", ONOFF, function() return I.db.ahtip ~= false end, function(id) I.db.ahtip = id end)
+  form.y = form.y - 4
   form.button("Replay the tour", function() f:Hide(); if I.Intro then I.Intro:Start() end end)
   form.button("Reset the look", function()
     local lk2 = I.db.look
@@ -1281,3 +1333,7 @@ I:Command("reset", "put the button, the arrow and the step card back where they 
   if I.Track.PlaceArrow then I.Track:PlaceArrow() end
   M:ShowButton(true)
 end)
+
+-- favourites / the shopping list changed: the list (and the cart's count) again
+I:On("IN_FAVS_CHANGED", function() if menu and menu:IsShown() then refresh() end end)
+I:On("IN_SHOP_CHANGED", function() if menu and menu:IsShown() then paint() end end)

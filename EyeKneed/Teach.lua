@@ -748,7 +748,7 @@ local function buildCtx()
   T.Panel(ctx)
   if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedContext") end
   ctx.rows = {}
-  for i = 1, 6 do
+  for i = 1, 10 do
     local r = CreateFrame("Button", nil, ctx)
     r:SetSize(216, 20)
     r:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 21)
@@ -769,14 +769,32 @@ local function buildCtx()
   end)
   ctx:SetScript("OnShow", function() away = 0 end)
 end
-function TE:Context(c, others)
-  if not c then return end
+function TE:Context(c, others, qr)
+  if not (c or qr) then return end
   if not ctx then buildCtx() end
   local items = {}
-  for _, k in ipairs(TE.Kinds(c)) do items[#items + 1] = { TE.LABEL[k], function() TE:Open(c, k) end } end
+  if c then
+    for _, k in ipairs(TE.Kinds(c)) do items[#items + 1] = { TE.LABEL[k], function() TE:Open(c, k) end } end
+  end
   if others then items[#items + 1] = { "Other choices nearby", others } end
-  items[#items + 1] = { "Waypoint", function() if I.Menu then I.Menu:Close() end; I:Go(c, "waypoint") end }
-  items[#items + 1] = { "Guide me", function() if I.Menu then I.Menu:Close() end; I:Go(c, "guide") end }
+  if c then
+    items[#items + 1] = { "Waypoint", function() if I.Menu then I.Menu:Close() end; I:Go(c, "waypoint") end }
+    items[#items + 1] = { "Guide me", function() if I.Menu then I.Menu:Close() end; I:Go(c, "guide") end }
+  end
+  -- favourites and the shopping list (Shop.lua)
+  local S, spec = I.Shop, qr and I.Catalog.SpecOf(qr)
+  if S and spec then
+    local fav = S.IsFav(spec)
+    items[#items + 1] = { fav and "Remove from favourites" or "Add to favourites", function() S.ToggleFav(spec) end }
+  end
+  local item = qr and qr.itemID
+  if S and item and I.Catalog.CanAuction(item) then
+    local e = S.Find(item)
+    items[#items + 1] = { e and ("On your shopping list (%d) - one more"):format(e.want or 1) or "Add to shopping list",
+      function() S.Add(item, 1) end }
+    items[#items + 1] = { "Buy it at the auction house", function() if not S.Find(item) then S.Add(item, 1) end; S.GoToAuction(item) end }
+  end
+  if #items == 0 then return end
   for i, r in ipairs(ctx.rows) do
     local it = items[i]
     if it then r.text:SetText(it[1]); r.fn = it[2]; r:Show() else r:Hide() end
