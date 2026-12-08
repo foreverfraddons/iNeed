@@ -28,6 +28,8 @@ Menu.lua
 Teach.lua
 Shop.lua
 Prices.lua
+Routes.lua
+Run.lua
 Layout.lua
 Ellesmere.lua
 Intro.lua

@@ -110,6 +110,19 @@ local function tipFor(r)
   if c or e.query then GameTooltip:AddLine("Right-click: more" .. (e.query and " (favourite, shopping list, other choices nearby)" or ""), 0.6, 0.6, 0.6) end
   GameTooltip:Show()
 end
+-- a row with buttons of its own (a farming route: "Routes" / "Start")
+local function custom(entry)
+  if not entry then return nil end
+  local qb = entry.query and entry.query.buttons
+  if qb then return qb end
+  local c = entry.cand
+  if c and c.route and I.Routes then
+    local item = c.route.item
+    return { way = { label = "Routes", tip = "Every route for this, best first.", fn = function() I.Routes.ShowList(item) end },
+      guide = { label = "Start", tip = "Set a goal, then go: EyeKneed takes you to the route and leads you round it.",
+        fn = function(cc) if cc and cc.route and I.Run then I.Run.Ask(cc.route) end end } }
+  end
+end
 local function paint()
   if not (menu and menu:IsShown()) then return end
   local list = view.list
@@ -154,6 +167,14 @@ local function paint()
       end
       r.way:SetShown(c and true or false)
       r.guide:SetShown(c and true or false)
+      -- (a farming route's own buttons: Routes / Start)
+      local b = custom(e)
+      r.way.label:SetText(b and b.way.label or "Waypoint")
+      r.guide.label:SetText(b and b.guide.label or "Guide me")
+      r.way.tip = b and b.way.tip or r.way.tipDefault
+      r.guide.tip = b and b.guide.tip or r.guide.tipDefault
+      r.way.ic:SetTexture(I.MEDIA .. (b and "route" or "pin"))
+      r.guide.ic:SetTexture(I.MEDIA .. (b and "play" or "arrow"))
       r:Show()
     else
       r:Hide()
@@ -224,6 +245,11 @@ M.Refresh = function() if menu and menu:IsShown() then candCache = {}; refresh()
 local function go(entry, mode)
   local c = entry and entry.cand
   if not c then return end
+  local b = custom(entry)
+  if b then
+    local f = b[mode == "waypoint" and "way" or "guide"]
+    if f then M:Close(); f.fn(c) return end
+  end
   M:Close()
   I:Go(c, mode)
 end
@@ -293,6 +319,7 @@ local function makeRow(i)
   end
   r.way.tip = "Waypoint: a pin on the map, an arrow and a line to it; it lights up when you're close."
   r.guide.tip = "Guide me: the fastest way there, one step at a time - flight paths, zeppelins and boats, your hearthstone."
+  r.way.tipDefault, r.guide.tipDefault = r.way.tip, r.guide.tip
   layoutRow(r)
   r:SetScript("OnEnter", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)); tipFor(s) end)
   r:SetScript("OnLeave", function(s) T.SetBorderColor(s, T.rgba(T.c.line)); GameTooltip:Hide() end)
@@ -310,6 +337,7 @@ local function makeRow(i)
     -- left-click: what he's for - a trainer's lessons, a vendor's goods, a flight master's flights, a
     -- hunter's stable. Nothing for anyone / anything else (innkeeper, banker, mailbox, moonwell, anvil,
     -- forge): the other choices nearby are in the right-click menu.
+    if c and c.route and I.Routes then GameTooltip:Hide(); M:Close(); I.Routes.ShowList(c.route.item) return end
     if c and I.Teach and I.Teach:Open(c, nil, shopping(e)) then GameTooltip:Hide() end
   end)
   -- drag a row of the quick list to move it (saved: EyeKneedDB.order)

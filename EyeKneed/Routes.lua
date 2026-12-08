@@ -1,0 +1,743 @@
+-- EyeKneed farming routes (user 2026-12-08): "research the routes addon node locations and high demand profession
+-- material farming locations and make routes that can be followed via the arrow / EverArrow - for example you look
+-- up copper ore, it gives you the closest route to you but has a routes button that opens a list of the full routes,
+-- it guides you to the route and once you reach the route it begins ..."
+-- Routes are worked out from ForeverDB, like the Routes addon does from gathered node spots:
+--   1. what gives the item: gathering nodes (`odrop`: veins, deposits, herbs) - else creatures (`drop`, `skin`)
+--   2. every spawn spot of those (`spw`, all of them), sorted into zones by the zones' outlines (`zbord`)
+--   3. per zone: spots close together merged into one stop, the stops put in a loop (nearest next, then 2-opt)
+--   4. best first: how much you'd find per yard you walk. The zones farming guides name for that material
+--      (Method / Icy Veins / Wowhead WoW Forever + Classic guides, Dec 2026) get a star and a small lift.
+-- Running a route (goal, tracker, loot, timer, the breakdown at the end) is Run.lua.
+local I = EyeKneed
+local D, C, T = I.Data, I.Catalog, I.T
+local R = {}
+I.Routes = R
+
+-- ------------------------------------------------------------------ what can be gathered, with what skill
+R.MINING_LINE, R.HERB_LINE, R.SKIN_LINE = 186, 182, 393
+R.MINING = {
+  ["Copper Vein"] = 1, ["Tin Vein"] = 65, ["Incendicite Mineral Vein"] = 65, ["Silver Vein"] = 75,
+  ["Lesser Bloodstone Deposit"] = 75, ["Iron Deposit"] = 125, ["Indurium Mineral Vein"] = 150, ["Gold Vein"] = 155,
+  ["Mithril Deposit"] = 175, ["Truesilver Deposit"] = 230, ["Dark Iron Deposit"] = 230, ["Small Thorium Vein"] = 245,
+  ["Rich Thorium Vein"] = 275, ["Hakkari Thorium Vein"] = 275, ["Heavy Thorium Vein"] = 300,
+}
+R.HERBS = {
+  Peacebloom = 1, Silverleaf = 1, Bloodthistle = 1, Earthroot = 15, Mageroyal = 50, Briarthorn = 70, Stranglekelp = 85,
+  Bruiseweed = 100, ["Wild Steelbloom"] = 115, ["Grave Moss"] = 120, Kingsblood = 125, Liferoot = 150, Fadeleaf = 160,
+  Goldthorn = 170, ["Khadgar's Whisker"] = 185, Wintersbite = 195, Firebloom = 205, ["Purple Lotus"] = 210,
+  ["Arthas' Tears"] = 220, Sungrass = 230, Blindweed = 235, ["Ghost Mushroom"] = 245, Gromsblood = 250,
+  ["Golden Sansam"] = 260, Dreamfoil = 270, ["Mountain Silversage"] = 280, Plaguebloom = 285, Icecap = 290,
+  ["Black Lotus"] = 300,
+  -- WoW Forever's new herbs: the skill they need isn't documented yet (0 = unknown, not checked)
+  Marefoil = 0, Demonsage = 0, ["Death Lotus"] = 0, ["Star Lotus"] = 0,
+}
+-- the zones the farming guides send you to, per material (a star in the list, and a small lift in the order)
+R.GUIDES = {
+  ["Copper Ore"] = { "Zephras Isle", "Durotar", "Elwynn Forest", "Dun Morogh" },
+  ["Tin Ore"] = { "Redridge Mountains", "Wetlands", "Ashenvale", "The Barrens", "Hillsbrad Foothills" },
+  ["Silver Ore"] = { "Redridge Mountains", "Hillsbrad Foothills", "Ashenvale" },
+  ["Iron Ore"] = { "Badlands", "Thousand Needles", "Riverglades", "Hillsbrad Foothills", "Arathi Highlands" },
+  ["Gold Ore"] = { "Badlands", "Thousand Needles", "Arathi Highlands" },
+  ["Mithril Ore"] = { "The Hinterlands", "Badlands", "Burning Steppes" },
+  ["Truesilver Ore"] = { "The Hinterlands", "Badlands", "Burning Steppes", "Tanaris" },
+  ["Thorium Ore"] = { "Mount Hyjal", "Burning Steppes", "Un'Goro Crater", "Winterspring", "Eastern Plaguelands" },
+  ["Heavy Thorium Ore"] = { "Mount Hyjal" },
+  ["Dark Iron Ore"] = { "Burning Steppes", "Searing Gorge" },
+  ["Peacebloom"] = { "Mulgore", "Tirisfal Glades", "Zephras Isle", "Durotar", "Elwynn Forest" },
+  ["Silverleaf"] = { "Mulgore", "Tirisfal Glades", "Elwynn Forest", "Zephras Isle" },
+  ["Earthroot"] = { "Mulgore", "The Barrens", "Tirisfal Glades" },
+  ["Mageroyal"] = { "The Barrens", "Silverpine Forest", "Loch Modan", "Westfall" },
+  ["Briarthorn"] = { "The Barrens", "Duskwood", "Silverpine Forest" },
+  ["Stranglekelp"] = { "Wetlands", "Stranglethorn Vale" },
+  ["Bruiseweed"] = { "Stonetalon Mountains", "The Barrens", "Ashenvale" },
+  ["Wild Steelbloom"] = { "Stranglethorn Vale", "Stonetalon Mountains", "Arathi Highlands" },
+  ["Grave Moss"] = { "Desolace", "Duskwood" },
+  ["Kingsblood"] = { "Stranglethorn Vale", "Wetlands", "Hillsbrad Foothills" },
+  ["Liferoot"] = { "Dustwallow Marsh", "Stranglethorn Vale", "Swamp of Sorrows" },
+  ["Fadeleaf"] = { "Dustwallow Marsh", "Stranglethorn Vale", "Arathi Highlands" },
+  ["Goldthorn"] = { "Stranglethorn Vale", "Feralas", "Arathi Highlands" },
+  ["Khadgar's Whisker"] = { "Stranglethorn Vale", "Feralas", "Arathi Highlands" },
+  ["Wintersbite"] = { "Alterac Mountains" },
+  ["Firebloom"] = { "Tanaris", "Searing Gorge", "Blasted Lands" },
+  ["Purple Lotus"] = { "Azshara", "The Hinterlands", "Feralas", "Tanaris" },
+  ["Arthas' Tears"] = { "Eastern Plaguelands", "Western Plaguelands", "Felwood" },
+  ["Sungrass"] = { "Feralas", "Azshara", "The Hinterlands", "Un'Goro Crater" },
+  ["Blindweed"] = { "Swamp of Sorrows", "Un'Goro Crater" },
+  ["Ghost Mushroom"] = { "The Hinterlands" },
+  ["Gromsblood"] = { "Felwood", "Blasted Lands", "Desolace" },
+  ["Golden Sansam"] = { "Azshara", "Un'Goro Crater", "Eastern Plaguelands", "Felwood" },
+  ["Dreamfoil"] = { "Azshara", "Eastern Plaguelands", "Un'Goro Crater", "Felwood" },
+  ["Mountain Silversage"] = { "Winterspring", "Eastern Plaguelands", "Azshara", "Un'Goro Crater" },
+  ["Plaguebloom"] = { "Eastern Plaguelands", "Western Plaguelands", "Felwood" },
+  ["Icecap"] = { "Winterspring" },
+  ["Marefoil"] = { "Mount Hyjal" }, ["Demonsage"] = { "Mount Hyjal" },
+  ["Black Lotus"] = { "Burning Steppes", "Silithus", "Winterspring", "Eastern Plaguelands" },
+  ["Runecloth"] = { "Felwood", "Winterspring", "Eastern Plaguelands", "Western Plaguelands", "Silithus" },
+  ["Felcloth"] = { "Felwood" },
+  ["Mageweave Cloth"] = { "Stranglethorn Vale", "Tanaris", "The Hinterlands", "Feralas" },
+  ["Silk Cloth"] = { "Stranglethorn Vale", "Desolace", "Arathi Highlands" },
+  ["Wool Cloth"] = { "Hillsbrad Foothills", "Duskwood", "Ashenvale" },
+  ["Linen Cloth"] = { "Westfall", "Durotar", "The Barrens" },
+  ["Rugged Leather"] = { "Un'Goro Crater", "Winterspring", "Feralas" },
+  ["Thick Leather"] = { "Feralas", "Stranglethorn Vale", "Tanaris" },
+  ["Devilsaur Leather"] = { "Un'Goro Crater" },
+}
+local NODE_SKIP = { "Chest", "Crate", "Box", "Strongbox", "Cache", "TEST", "School of", "Barrel", "Sack", "Footlocker" }
+
+local MAX_STOPS, MIN_SPOTS, MIN_STOPS = 50, 6, 3
+local LOOP_SPEED = 7              -- yards a second on foot (a lap's time)
+
+-- ------------------------------------------------------------------ helpers
+local function DB() return D.db end
+local function itemName(id) return C.ItemName and C.ItemName(id) or tostring(id) end
+function R.ItemIcon(id)
+  local it = DB() and DB().item and DB().item[id]
+  local ic = it and it[8]
+  if (not ic or ic == 0) and GetItemIcon then local ok, v = pcall(GetItemIcon, id); if ok then ic = v end end
+  return ic or 134400
+end
+-- a gathering node: { prof = "mining" | "herb", skill } (chests, crates and such aren't)
+local nodeCache = {}
+function R.NodeInfo(obj)
+  local v = nodeCache[obj]
+  if v ~= nil then return v or nil end
+  local o = DB().obj and DB().obj[obj]
+  local name = o and o[1]
+  v = false
+  if type(name) == "string" then
+    local bad = false
+    for _, w in ipairs(NODE_SKIP) do if name:find(w, 1, true) then bad = true end end
+    local base = name:gsub("^Ooze Covered ", ""):gsub("^Poor ", "")
+    if not bad then
+      if R.MINING[base] then v = { prof = "mining", skill = R.MINING[base], name = name }
+      elseif R.HERBS[base] then v = { prof = "herb", skill = R.HERBS[base], name = name }
+      elseif base:find(" Vein$") or base:find(" Deposit$") then v = { prof = "mining", skill = 1, name = name } end
+    end
+  end
+  nodeCache[obj] = v
+  return v or nil
+end
+-- skinning skill for a creature's level (classic rule)
+function R.SkinSkill(lv)
+  lv = lv or 1
+  if lv <= 10 then return 1 elseif lv <= 20 then return (lv - 10) * 10 end
+  return lv * 5
+end
+
+-- what gives the item: gathering nodes first; only when there are none, creatures (kill / skin)
+local KILL_MIN, SKIN_MIN, ABOVE = 300, 1000, 2
+function R.Sources(item)
+  local db = DB()
+  local out = { kind = nil }
+  local od = db.odrop and db.odrop[item]
+  if od then
+    for k = 1, #od - 1, 2 do
+      local obj, ch = od[k], od[k + 1] or 0
+      local n = type(obj) == "number" and R.NodeInfo(obj)
+      if n and db.spw["o" .. obj] then
+        out[#out + 1] = { key = "o" .. obj, w = ch > 0 and ch / 10000 or 0.5, prof = n.prof, skill = n.skill, name = n.name }
+      end
+    end
+  end
+  -- (WoW Forever's own veins and herbs - Poor Copper Vein on Zephras Isle, Heavy Thorium Vein on Mount Hyjal,
+  -- Marefoil, Demonsage ... - have spots players recorded but no loot table yet: matched by name)
+  local seen = {}
+  for _, s in ipairs(out) do seen[s.key] = true end
+  for _, obj in ipairs(R.NamedNodes()[item] or {}) do
+    local key = "o" .. obj
+    if not seen[key] then
+      local n = R.NodeInfo(obj)
+      out[#out + 1] = { key = key, w = 1, prof = n.prof, skill = n.skill, name = n.name }
+      seen[key] = true
+    end
+  end
+  if #out > 0 then out.kind = out[1].prof; return out end
+  local lv = I.player.level or 1
+  local function add(list, min, prof)
+    for k = 1, #(list or {}) - 1, 2 do
+      local id, ch = list[k], list[k + 1] or 0
+      local n = type(id) == "number" and D:NPC(id)
+      local lo, hi = n and tonumber(n[3]) or 1, n and tonumber(n[4]) or 1
+      if n and (ch >= min or ch == 0) and lo <= lv + ABOVE and db.spw["c" .. id] then
+        out[#out + 1] = { key = "c" .. id, w = ch > 0 and ch / 10000 or 0.05, prof = prof, lo = lo, hi = hi,
+          elite = (tonumber(n[5]) or 0) > 0, name = n[1], skill = prof == "skin" and R.SkinSkill(lo) or nil }
+      end
+    end
+  end
+  add(db.drop and db.drop[item], KILL_MIN, "kill")
+  add(db.skin and db.skin[item], SKIN_MIN, "skin")
+  if #out > 0 then
+    -- (killing is the way when anything drops it; skinning when only skinning gives it)
+    local kill = false
+    for _, s in ipairs(out) do if s.prof == "kill" then kill = true end end
+    out.kind = kill and "kill" or "skin"
+  end
+  return out
+end
+
+-- gathering nodes by the item their name says they give: { [item] = { obj, ... } }
+-- ("Poor Copper Vein" / "Rich Thorium Vein" -> Copper Ore / Thorium Ore; an herb's node is named like the herb)
+local named
+local PREFIX = { "Ooze Covered ", "Poor ", "Small ", "Rich ", "Hakkari " }
+function R.NamedNodes()
+  if named then return named end
+  named = {}
+  local db = DB()
+  local byName = {}
+  for id, it in pairs(db.item or {}) do
+    if it[1] then
+      local l = byName[it[1]]
+      if not l then l = {}; byName[it[1]] = l end
+      l[#l + 1] = id
+    end
+  end
+  for obj, o in pairs(db.obj or {}) do
+    local key = "o" .. obj
+    if (db.spw[key] or (db.spm and db.spm[key])) and R.NodeInfo(obj) then
+      local n = R.NodeInfo(obj)
+      local item
+      if n.prof == "herb" or R.HERBS[o[1]] then
+        item = o[1]
+      else
+        local base = o[1]
+        for _ = 1, 2 do for _, p in ipairs(PREFIX) do if base:sub(1, #p) == p then base = base:sub(#p + 1) end end end
+        base = base:gsub(" Mineral Vein$", ""):gsub(" Vein$", ""):gsub(" Deposit$", "")
+        item = base .. " Ore"
+      end
+      for _, id in ipairs(byName[item] or {}) do
+        local l = named[id]
+        if not l then l = {}; named[id] = l end
+        l[#l + 1] = obj
+      end
+    end
+  end
+  return named
+end
+-- items with a route of nodes (for the search's item list)
+function R.Gatherable()
+  local out = {}
+  for id in pairs(R.NamedNodes()) do out[id] = true end
+  for id, od in pairs(DB().odrop or {}) do
+    for k = 1, #od - 1, 2 do if type(od[k]) == "number" and R.NodeInfo(od[k]) then out[id] = true; break end end
+  end
+  return out
+end
+
+-- a map spot (uiMap, 0-1) in world coordinates: the game's own answer, else ForeverDB's map placement (umaa)
+local placements
+function R.MapToWorld(map, mx, my)
+  local inst, x, y = D:WorldPos(map, mx, my)
+  if inst then return inst, x, y end
+  if not placements then
+    placements = {}
+    for _, a in pairs(DB().umaa or {}) do
+      local l = placements[a[1]]
+      if not l then l = {}; placements[a[1]] = l end
+      l[#l + 1] = a
+    end
+  end
+  for _, a in ipairs(placements[map] or {}) do
+    local fx0, fy0, fx1, fy1 = a[4], a[5], a[6], a[7]
+    if mx >= fx0 and mx <= fx1 and my >= fy0 and my <= fy1 and fx1 > fx0 and fy1 > fy0 then
+      local u, v = (mx - fx0) / (fx1 - fx0), (my - fy0) / (fy1 - fy0)
+      return a[2], a[11] - v * (a[11] - a[8]), a[12] - u * (a[12] - a[9])
+    end
+  end
+end
+
+-- ------------------------------------------------------------------ zones from their outlines (ForeverDB zbord)
+local zones
+local function zoneIndex()
+  if zones then return zones end
+  zones = {}
+  for area, z in pairs(DB().zbord or {}) do
+    local name = DB().area and DB().area[area] and DB().area[area][1]
+    if type(z) == "table" and type(z.w) == "table" and z.c and name then
+      local e = { area = area, inst = z.c, name = name, ui = z.ui, polys = {}, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9 }
+      for _, p in ipairs(z.w) do
+        if type(p) == "table" and #p >= 6 then
+          e.polys[#e.polys + 1] = p
+          for j = 1, #p - 1, 2 do
+            local x, y = p[j], p[j + 1]
+            if x < e.x0 then e.x0 = x end
+            if x > e.x1 then e.x1 = x end
+            if y < e.y0 then e.y0 = y end
+            if y > e.y1 then e.y1 = y end
+          end
+        end
+      end
+      if #e.polys > 0 then zones[#zones + 1] = e end
+    end
+  end
+  return zones
+end
+local function inPoly(p, x, y)
+  local inside, n = false, #p
+  local jx, jy = p[n - 1], p[n]
+  for k = 1, n - 1, 2 do
+    local ix, iy = p[k], p[k + 1]
+    if ((iy > y) ~= (jy > y)) and (x < (jx - ix) * (y - iy) / (jy - iy) + ix) then inside = not inside end
+    jx, jy = ix, iy
+  end
+  return inside
+end
+function R.ZoneAt(inst, x, y)
+  for _, z in ipairs(zoneIndex()) do
+    if z.inst == inst and x >= z.x0 and x <= z.x1 and y >= z.y0 and y <= z.y1 then
+      for _, p in ipairs(z.polys) do if inPoly(p, x, y) then return z end end
+    end
+  end
+end
+-- every spot of a spawn key with its zone (worked out once per key)
+local spotCache = {}
+local function spotsOf(key)
+  local c = spotCache[key]
+  if c then return c end
+  c = {}
+  local w = D:World()
+  for _, g in ipairs(DB().spw[key] or {}) do
+    local inst = g[1]
+    if w[inst] then
+      for j = 2, #g - 1, 2 do
+        local z = R.ZoneAt(inst, g[j], g[j + 1])
+        if z then c[#c + 1] = { g[j], g[j + 1], z } end
+      end
+    end
+  end
+  -- (spots players recorded on a zone's map - WoW Forever's own zones; zones the world list already has are skipped)
+  local spm = DB().spm and DB().spm[key]
+  if spm then
+    local have = {}
+    for _, p in ipairs(c) do have[p[3].area] = true end
+    local byUi = {}
+    for _, z in ipairs(zoneIndex()) do if z.ui then byUi[z.ui] = z end end
+    for map, pts in pairs(spm) do
+      for j = 1, #pts - 1, 2 do
+        local inst, x, y = R.MapToWorld(map, pts[j] / 1000, pts[j + 1] / 1000)
+        if inst and w[inst] then
+          local z = R.ZoneAt(inst, x, y) or (byUi[map] and byUi[map].inst == inst and byUi[map])
+          if z and not have[z.area] then c[#c + 1] = { x, y, z } end
+        end
+      end
+    end
+  end
+  spotCache[key] = c
+  return c
+end
+
+-- ------------------------------------------------------------------ a loop through a zone's spots
+local function merge(pts, r)
+  local cells, list = {}, {}
+  for _, p in ipairs(pts) do
+    local k = math.floor(p[1] / r) * 100000 + math.floor(p[2] / r)
+    local c = cells[k]
+    if not c then c = { sx = 0, sy = 0, n = 0, w = 0 }; cells[k] = c; list[#list + 1] = c end
+    c.sx, c.sy, c.n, c.w = c.sx + p[1], c.sy + p[2], c.n + 1, c.w + p[4]
+  end
+  for _, c in ipairs(list) do c.x, c.y = c.sx / c.n, c.sy / c.n end
+  return list
+end
+local function dist(a, b) local dx, dy = a.x - b.x, a.y - b.y; return math.sqrt(dx * dx + dy * dy) end
+local function loopLen(s)
+  local L = 0
+  for k = 1, #s do L = L + dist(s[k], s[k % #s + 1]) end
+  return L
+end
+function R.Tour(stops)
+  local n = #stops
+  if n < 3 then return stops end
+  -- nearest next, from the stop furthest from the middle (a loop round the edge starts on the edge)
+  local mx, my = 0, 0
+  for _, s in ipairs(stops) do mx, my = mx + s.x, my + s.y end
+  mx, my = mx / n, my / n
+  local first, fd = 1, -1
+  for k, s in ipairs(stops) do
+    local d = (s.x - mx) ^ 2 + (s.y - my) ^ 2
+    if d > fd then first, fd = k, d end
+  end
+  local left, tour = {}, { stops[first] }
+  for k, s in ipairs(stops) do if k ~= first then left[#left + 1] = s end end
+  while #left > 0 do
+    local cur, bi, bd = tour[#tour], 1, nil
+    for k, s in ipairs(left) do
+      local d = dist(cur, s)
+      if not bd or d < bd then bi, bd = k, d end
+    end
+    tour[#tour + 1] = table.remove(left, bi)
+  end
+  -- 2-opt: undo crossings
+  for _ = 1, 40 do
+    local better = false
+    for a = 1, n - 2 do
+      for b = a + 2, (a == 1) and n - 1 or n do
+        local A, B, Cc, Dd = tour[a], tour[a + 1], tour[b], tour[b % n + 1]
+        if dist(A, Cc) + dist(B, Dd) < dist(A, B) + dist(Cc, Dd) - 0.01 then
+          local i, j = a + 1, b
+          while i < j do tour[i], tour[j] = tour[j], tour[i]; i, j = i + 1, j - 1 end
+          better = true
+        end
+      end
+    end
+    if not better then break end
+  end
+  return tour
+end
+
+-- ------------------------------------------------------------------ every route for an item
+local routeCache = {}
+function R.Build(item)
+  local lv = I.player.level or 1
+  local ck = item .. ":" .. lv
+  if routeCache[ck] then return routeCache[ck] end
+  local srcs = R.Sources(item)
+  local byZone, order = {}, {}
+  for _, s in ipairs(srcs) do
+    for _, p in ipairs(spotsOf(s.key)) do
+      local z = p[3]
+      local e = byZone[z.area]
+      if not e then
+        e = { z = z, pts = {}, w = 0, srcs = {}, skill = nil, lo = nil, hi = nil, elite = false }
+        byZone[z.area] = e
+        order[#order + 1] = e
+      end
+      e.pts[#e.pts + 1] = { p[1], p[2], s, s.w }
+      e.w = e.w + s.w
+      if not e.srcs[s.key] then
+        e.srcs[s.key] = 0
+        if s.skill and (not e.skill or s.skill < e.skill) then e.skill = s.skill end
+        if s.lo and (not e.lo or s.lo < e.lo) then e.lo = s.lo end
+        if s.hi and (not e.hi or s.hi > e.hi) then e.hi = s.hi end
+        if s.elite then e.elite = true end
+      end
+      e.srcs[s.key] = e.srcs[s.key] + 1
+    end
+  end
+  local guides = {}
+  for _, z in ipairs(R.GUIDES[itemName(item)] or {}) do guides[z] = true end
+  local out = {}
+  for _, e in ipairs(order) do
+    if #e.pts >= MIN_SPOTS then
+      local r = 40
+      local stops = merge(e.pts, r)
+      while #stops > MAX_STOPS do r = r * 1.35; stops = merge(e.pts, r) end
+      if #stops >= MIN_STOPS then
+        stops = R.Tour(stops)
+        local len = loopLen(stops)
+        local keys = {}
+        for k in pairs(e.srcs) do keys[#keys + 1] = k end
+        table.sort(keys, function(a, b) return e.srcs[a] > e.srcs[b] end)
+        local route = {
+          id = item .. ":" .. e.z.area, item = item, area = e.z.area, zone = e.z.name, inst = e.z.inst, ui = e.z.ui,
+          stops = stops, len = len, spots = #e.pts, weight = e.w, kind = srcs.kind, skill = e.skill,
+          lo = e.lo, hi = e.hi, elite = e.elite, keys = keys, counts = e.srcs, rec = guides[e.z.name] or false,
+        }
+        -- (a few spots in a tiny loop aren't a farm: nodes take minutes to come back - the + 1500 weighs that in)
+        route.score = e.w * 1000 / (len + 1500) * (route.rec and 1.3 or 1) * (route.elite and 0.6 or 1)
+        out[#out + 1] = route
+      end
+    end
+  end
+  table.sort(out, function(a, b) return a.score > b.score end)
+  routeCache[ck] = out
+  return out
+end
+function R.Has(item)
+  local s = R.Sources(item)
+  return #s > 0
+end
+function R.Forget() wipe(routeCache) end
+I:On("PLAYER_LEVEL_UP", function() R.Forget() end)
+
+-- the profession a route needs, and whether you have it high enough: ok, "needs Mining 175" / nil
+local PROF = { mining = { 186, "Mining" }, herb = { 182, "Herbalism" }, skin = { 393, "Skinning" } }
+function R.Need(route)
+  local p = PROF[route.kind]
+  if not p then return true end
+  local mine = I.Prof and I.Prof.Of and I.Prof.Of(p[1])
+  local need = math.max(1, route.skill or 1)
+  if not mine then return false, "needs " .. p[2] .. (need > 1 and (" " .. need) or "") end
+  if (mine.rank or 0) < need then return false, ("needs %s %d (you %d)"):format(p[2], need, mine.rank or 0) end
+  return true
+end
+function R.KindWord(route, n)
+  local k = route.kind
+  if k == "mining" then return n == 1 and "vein" or "veins" end
+  if k == "herb" then return n == 1 and "herb" or "herbs" end
+  return n == 1 and "creature" or "creatures"
+end
+-- the stop nearest to you (index, distance) on the route's continent
+function R.Entry(route, here)
+  if not (here and here.i == route.inst) then return 1, nil end
+  local bi, bd = 1, nil
+  for k, s in ipairs(route.stops) do
+    local d = D.Dist(here, { i = route.inst, x = s.x, y = s.y })
+    if not bd or d < bd then bi, bd = k, d end
+  end
+  return bi, bd
+end
+function R.Pt(route, k)
+  local s = route.stops[k]
+  return s and { i = route.inst, x = s.x, y = s.y }
+end
+function R.LapTime(route) return route.len / LOOP_SPEED end
+function R.Describe(route)
+  local bits = { #route.stops .. " stops", I.Yards(route.len) .. " loop", "about " .. I.Time(R.LapTime(route)) .. " a lap on foot" }
+  local t = { table.concat(bits, " - ") }
+  local w = route.spots .. " " .. R.KindWord(route, route.spots)
+  if route.lo then
+    t[#t + 1] = w .. ", level " .. (route.lo == route.hi and route.lo or (route.lo .. "-" .. route.hi)) .. (route.elite and " (elites)" or "")
+  elseif route.skill and route.skill > 0 then
+    t[#t + 1] = w .. ", skill " .. route.skill
+  else
+    t[#t + 1] = w
+  end
+  return t
+end
+
+-- ------------------------------------------------------------------ the "Farm: X" row in the list
+local function candOf(route, here)
+  local k, d = R.Entry(route, here)
+  local pt = R.Pt(route, k)
+  local ok, why = R.Need(route)
+  local c = { key = "route:" .. route.id, name = route.zone .. " route", sub = route.zone, pt = pt, dist = d, far = d == nil,
+    sure = true, tags = {}, lines = R.Describe(route), route = route, entry = k }
+  c.tags[#c.tags + 1] = #route.stops .. " stops"
+  c.tags[#c.tags + 1] = I.Yards(route.len) .. " loop"
+  if route.rec then c.tags[#c.tags + 1] = "guides' pick" end
+  if not ok then c.tags[#c.tags + 1] = why; c.cant = true end
+  c.note = (route.rec and "|TInterface\\COMMON\\FavoritesIcon:12|t " or "") .. #route.stops .. " stops, " .. I.Yards(route.len) .. " loop"
+  return c
+end
+R.CandOf = candOf
+function R.Cands(item, here)
+  local out = {}
+  for _, route in ipairs(R.Build(item)) do out[#out + 1] = candOf(route, here) end
+  -- (the one for you first: doable, on your continent, near - then the best of the rest)
+  local best = {}
+  for k, c in ipairs(out) do
+    local s = (c.cant and 1e7 or 0) + (c.dist and c.dist / (1 + c.route.score / 20) or (5e6 - c.route.score))
+    best[c] = s
+  end
+  table.sort(out, function(a, b) return best[a] < best[b] end)
+  return out
+end
+function R.FarmQuery(item)
+  if not (item and R.Has(item)) then return nil end
+  local name = itemName(item)
+  return { id = "farm" .. item, label = "Farm: " .. name, icon = R.ItemIcon(item), itemID = item,
+    spec = { kind = "farm", id = item }, kw = "farm route gather mine herb", farm = true,
+    find = function(here) return R.Cands(item, here) end,
+    buttons = {
+      way = { label = "Routes", tip = "Every route for " .. name .. ", best first.", fn = function(c) R.ShowList(item) end },
+      guide = { label = "Start", tip = "Set a goal, then go: EyeKneed takes you to the route and leads you round it.",
+        fn = function(c) if c and c.route and I.Run then I.Run.Ask(c.route) end end },
+    },
+    info = function()
+      local s = R.Sources(item)
+      local what = s.kind == "mining" and "veins" or s.kind == "herb" and "herbs" or "creatures"
+      return { ("Routes through the %s that give it, per zone - the nearest one you can do first."):format(what) }
+    end }
+end
+
+-- ------------------------------------------------------------------ the routes window
+local W, ROWS, ROW_H = 400, 7, 52
+local win
+local function build()
+  win = CreateFrame("Frame", "EyeKneedRoutes", UIParent)
+  win:SetSize(W, 96 + ROWS * ROW_H)
+  T.Panel(win, true)
+  win:SetFrameStrata("DIALOG")
+  win:SetPoint("CENTER", 0, 40)
+  win:EnableMouse(true)
+  win:SetMovable(true)
+  win:RegisterForDrag("LeftButton")
+  win:SetScript("OnDragStart", win.StartMoving)
+  win:SetScript("OnDragStop", win.StopMovingOrSizing)
+  win:SetClampedToScreen(true)
+  tinsert(UISpecialFrames, "EyeKneedRoutes")
+  win.icon = win:CreateTexture(nil, "ARTWORK")
+  win.icon:SetSize(28, 28)
+  win.icon:SetPoint("TOPLEFT", 12, -10)
+  win.title = T.Text(win, 14, T.c.gold)
+  win.title:SetPoint("TOPLEFT", win.icon, "TOPRIGHT", 8, -1)
+  win.sub = T.Text(win, 10, T.c.dim)
+  win.sub:SetPoint("TOPLEFT", win.title, "BOTTOMLEFT", 0, -2)
+  win.sub:SetPoint("RIGHT", win, "RIGHT", -34, 0)
+  win.sub:SetJustifyH("LEFT")
+  win.close = T.Button(win, "x", 20, 20)
+  win.close:SetPoint("TOPRIGHT", -8, -8)
+  win.close:SetScript("OnClick", function() win:Hide() end)
+  win.rows = {}
+  for i = 1, ROWS do
+    local r = CreateFrame("Frame", nil, win)
+    r:SetSize(W - 20, ROW_H - 4)
+    r:SetPoint("TOPLEFT", 10, -50 - (i - 1) * ROW_H)
+    r.bg = T.RFill(r, "bg2")
+    T.Border(r, T.c.line)
+    r:EnableMouse(true)
+    r.name = T.Text(r, 12, T.c.gold)
+    r.name:SetPoint("TOPLEFT", 8, -5)
+    r.name:SetPoint("RIGHT", r, "RIGHT", -82, 0)
+    r.name:SetJustifyH("LEFT")
+    r.l1 = T.Text(r, 10, T.c.text)
+    r.l1:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2)
+    r.l1:SetPoint("RIGHT", r, "RIGHT", -82, 0)
+    r.l1:SetJustifyH("LEFT")
+    r.l1:SetWordWrap(false)
+    r.l2 = T.Text(r, 10, T.c.dim)
+    r.l2:SetPoint("TOPLEFT", r.l1, "BOTTOMLEFT", 0, -1)
+    r.l2:SetPoint("RIGHT", r, "RIGHT", -82, 0)
+    r.l2:SetJustifyH("LEFT")
+    r.l2:SetWordWrap(false)
+    r.start = T.Button(r, "Start", 70, 20)
+    r.start:SetPoint("TOPRIGHT", -6, -5)
+    r.start:SetScript("OnClick", function() if r.route and I.Run then win:Hide(); I.Run.Ask(r.route) end end)
+    r.map = T.Button(r, "Map", 70, 18)
+    r.map:SetPoint("TOPRIGHT", r.start, "BOTTOMRIGHT", 0, -3)
+    r.map.tip = "Open the zone's map: the route is drawn on it."
+    r.map:SetScript("OnClick", function() if r.route then R.ShowOnMap(r.route) end end)
+    r:SetScript("OnMouseWheel", function(_, d) win.offset = math.max(0, math.min((win.offset or 0) - d, math.max(0, #win.list - ROWS))); win:Paint() end)
+    r:EnableMouseWheel(true)
+    r:SetScript("OnEnter", function(s)
+      if not s.route then return end
+      GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(s.route.zone, 1, 0.82, 0)
+      for _, l in ipairs(R.Describe(s.route)) do GameTooltip:AddLine(l, 1, 1, 1, true) end
+      local names = {}
+      for k = 1, math.min(4, #s.route.keys) do
+        local key = s.route.keys[k]
+        local id = tonumber(key:sub(2))
+        local nm = key:sub(1, 1) == "o" and (DB().obj[id] and DB().obj[id][1]) or (D:NPC(id) and D:NPC(id)[1])
+        if nm then names[#names + 1] = nm end
+      end
+      if #names > 0 then GameTooltip:AddLine("From: " .. table.concat(names, ", "), 0.7, 0.7, 0.7, true) end
+      if s.route.rec then GameTooltip:AddLine("A spot farming guides recommend for this.", 0.31, 0.82, 0.77, true) end
+      GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    win.rows[i] = r
+  end
+  win.foot = T.Text(win, 10, T.c.dim)
+  win.foot:SetPoint("BOTTOMLEFT", 12, 12)
+  win.foot:SetPoint("RIGHT", win, "RIGHT", -12, 0)
+  win.foot:SetJustifyH("LEFT")
+  win:EnableMouseWheel(true)
+  win:SetScript("OnMouseWheel", function(_, d) win.offset = math.max(0, math.min((win.offset or 0) - d, math.max(0, #win.list - ROWS))); win:Paint() end)
+  function win:Paint()
+    local here = D:PlayerPos()
+    for i = 1, ROWS do
+      local r = self.rows[i]
+      local route = self.list[(self.offset or 0) + i]
+      r.route = route
+      if route then
+        local ok, why = R.Need(route)
+        local _, d = R.Entry(route, here)
+        r.name:SetText((route.rec and "|TInterface\\COMMON\\FavoritesIcon:14|t " or "") .. route.zone)
+        local desc = R.Describe(route)
+        r.l1:SetText(desc[1])
+        local far = d and (I.Yards(d) .. " away") or "another continent"
+        r.l2:SetText((desc[2] or "") .. "  -  " .. (ok and far or ("|cffe05a4a" .. why .. "|r")))
+        r:Show()
+      else
+        r:Hide()
+      end
+    end
+    local n = #self.list
+    self.foot:SetText(n == 0 and "No routes known for this yet." or
+      (n .. (n == 1 and " route" or " routes") .. ", best first (most to gather per yard walked). |TInterface\\COMMON\\FavoritesIcon:12|t = farming guides' pick."
+        .. (n > ROWS and "  Scroll for more." or "")))
+  end
+  win:Hide()
+end
+function R.ShowList(item)
+  if not win then build() end
+  win.item = item
+  win.list = R.Build(item)
+  win.offset = 0
+  win.icon:SetTexture(R.ItemIcon(item))
+  win.title:SetText("Routes: " .. itemName(item))
+  local s = R.Sources(item)
+  win.sub:SetText(s.kind == "mining" and "Mining routes through every vein that gives it." or s.kind == "herb" and
+    "Herbalism routes through every herb spot." or s.kind == "skin" and "Skinning: creatures that give it, up to your level + 2." or
+    "Creatures that drop it, up to your level + 2.")
+  win:Paint()
+  win:Show()
+  if I.Menu and I.Menu.Close then I.Menu:Close() end
+end
+R.Window = function() return win end
+
+-- ------------------------------------------------------------------ the route on the world map
+-- (a line of dots between the stops, on the zone's map: pins of our own, reused)
+local mapPins, mapHooked, shownRoute = {}, false, nil
+local drawMapNow
+local function drawMap() local ok, err = pcall(drawMapNow); if not ok then I:Debug(err) end end
+function drawMapNow()
+  for _, p in ipairs(mapPins) do p:Hide() end
+  local route = shownRoute or (I.Run and I.Run.Route and I.Run.Route())
+  if not (route and WorldMapFrame and WorldMapFrame:IsShown()) then return end
+  local canvas = WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer.Child
+  local map = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
+  if not (canvas and map) then return end
+  local W2, H2 = canvas:GetWidth(), canvas:GetHeight()
+  local k, n = 0, #route.stops
+  local function dot(x, y, big, col)
+    k = k + 1
+    local p = mapPins[k]
+    if not p then
+      p = canvas:CreateTexture(nil, "OVERLAY")
+      p:SetTexture("Interface\\COMMON\\Indicator-Gray")
+      mapPins[k] = p
+    end
+    p:SetParent(canvas)
+    p:SetSize(big and 14 or 5, big and 14 or 5)
+    p:SetVertexColor(col[1], col[2], col[3], col[4] or 1)
+    p:ClearAllPoints()
+    p:SetPoint("CENTER", canvas, "TOPLEFT", x * W2, -y * H2)
+    p:Show()
+  end
+  local here = I.Run and I.Run.Route and I.Run.Route() == route and I.Run.Index and I.Run.Index() or nil
+  for i = 1, n do
+    local a, b = R.Pt(route, i), R.Pt(route, i % n + 1)
+    local ax, ay = D:OnMap(a, map, false)
+    local bx, by = D:OnMap(b, map, false)
+    if ax and bx then
+      local steps = math.max(1, math.floor(math.sqrt(((bx - ax) * W2) ^ 2 + ((by - ay) * H2) ^ 2) / 9))
+      for s = 1, steps - 1 do dot(ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps, false, { 0.88, 0.69, 0.29, 0.8 }) end
+    end
+    if ax then dot(ax, ay, true, i == here and { 0.31, 0.82, 0.77 } or { 1, 0.85, 0.3 }) end
+  end
+end
+R.DrawMap = drawMap
+function R.ShowOnMap(route)
+  shownRoute = route
+  if not mapHooked and WorldMapFrame then
+    mapHooked = true
+    WorldMapFrame:HookScript("OnShow", function() I.After(0.05, drawMap) end)
+    if hooksecurefunc and WorldMapFrame.OnMapChanged then hooksecurefunc(WorldMapFrame, "OnMapChanged", function() I.After(0.05, drawMap) end) end
+    WorldMapFrame:HookScript("OnHide", function() shownRoute = nil; for _, p in ipairs(mapPins) do p:Hide() end end)
+  end
+  local ui = route.ui
+  if not ui then local m = D:MapPos(R.Pt(route, 1)); ui = m end
+  if ui then
+    if OpenWorldMap then pcall(OpenWorldMap, ui) elseif ToggleWorldMap then pcall(ToggleWorldMap) end
+    if WorldMapFrame and WorldMapFrame.SetMapID then pcall(WorldMapFrame.SetMapID, WorldMapFrame, ui) end
+  end
+  I.After(0.1, drawMap)
+end
+function R.HookMap()
+  if mapHooked or not WorldMapFrame then return end
+  mapHooked = true
+  WorldMapFrame:HookScript("OnShow", function() I.After(0.05, drawMap) end)
+  if hooksecurefunc and WorldMapFrame.OnMapChanged then hooksecurefunc(WorldMapFrame, "OnMapChanged", function() I.After(0.05, drawMap) end) end
+  WorldMapFrame:HookScript("OnHide", function() shownRoute = nil; for _, p in ipairs(mapPins) do p:Hide() end end)
+end
+
+I:Command("routes", "routes for an item: /eyekneed routes copper ore", function(rest)
+  rest = (rest or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if rest == "" then I:Print("Which item? /eyekneed routes copper ore") return end
+  for _, qr in ipairs(C:Search(rest, 10)) do
+    if qr.farm then R.ShowList(qr.itemID) return end
+  end
+  I:Print("No routes known for \"" .. rest .. "\".")
+end)

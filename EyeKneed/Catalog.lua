@@ -1248,7 +1248,14 @@ local function buildNames()
   end
   for id in pairs(DB.drop or {}) do
     local it = not seen[id] and DB.item and DB.item[id]
-    if it and it[1] then items[#items + 1] = { it[1]:lower(), id } end
+    if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
+  end
+  -- and what you gather from veins and herbs (farming routes)
+  if I.Routes then
+    for id in pairs(I.Routes.Gatherable()) do
+      local it = not seen[id] and DB.item and DB.item[id]
+      if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
+    end
   end
 end
 -- how well `hay` answers the words; nil = not at all
@@ -1303,7 +1310,8 @@ function C.FromSpec(s)
     return e
   elseif s.kind == "item" then return C.BuyQuery(s.id)
   elseif s.kind == "drop" then return C.DropQuery(s.id)
-  elseif s.kind == "npc" then return C.NpcQuery(s.id) end
+  elseif s.kind == "npc" then return C.NpcQuery(s.id)
+  elseif s.kind == "farm" then return I.Routes and I.Routes.FarmQuery(s.id) end
 end
 function C.SpecOf(e)
   if not e then return nil end
@@ -1377,7 +1385,12 @@ function C:Search(text, limit)
     if e.item then
       -- (sold somewhere: "Buy" first - the easy way - then what to kill for it)
       local b, d = C.BuyQuery(e.item), C.DropQuery(e.item)
+      local f = I.Routes and I.Routes.FarmQuery(e.item)
+      -- (gathered: the farming route first; else Buy, then Farm (creatures), then Kill for)
+      local gathered = f and I.Routes.Sources(e.item).kind ~= "kill" and I.Routes.Sources(e.item).kind ~= "skin"
+      if f and gathered then out[#out + 1] = f end
       if b then out[#out + 1] = b end
+      if f and not gathered then out[#out + 1] = f end
       if d then out[#out + 1] = d end
       e = nil
     elseif e.npc then

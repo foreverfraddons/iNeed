@@ -1,0 +1,749 @@
+-- EyeKneed: running a farming route (user 2026-12-08): "... it will guide you to the route and once you reach the
+-- route it begins, a timer counts how long you've been doing the route, everything you've gotten from the nodes /
+-- enemies (excluding junk from enemies - instead of being listed it counts towards a gold total; hovered you see it
+-- and its separate value added to the total). When you start the route you are asked for a goal and you can set a
+-- tracker that counts up to the goal amount of the item they set, from the options of things that drop from the
+-- target / node. Upon reaching the goal the route ends, shows completed and gives an animated breakdown of the run:
+-- count all stats upward, bars filling, money sounds etc."
+--   U.Ask(route)        the goal window (what you're after, how many) -> U.Start
+--   phases: "travel" (guided to the nearest stop) -> "run" (the arrow leads round the loop, stop by stop) -> done
+--   loot: every loot window while running (veins / herbs = gathered, creatures = looted); grey items from creatures
+--   become their vendor price in the gold total; money looted counts too.
+local I = EyeKneed
+local D, C, T, R = I.Data, I.Catalog, I.T, I.Routes
+local TK = I.Track
+local U = {}
+I.Run = U
+
+local STOP_R, START_R = 25, 70          -- yards: a stop reached / close enough to the route to begin
+local run                               -- the route being run
+
+local function now() return GetTime and GetTime() or 0 end
+local function snd(kind)
+  if I.db.sound == false or not PlaySound then return end
+  local K = SOUNDKIT or {}
+  local id = ({
+    start = K.UI_QUEST_ROLLING_FORWARD_01 or K.IG_QUEST_LIST_OPEN or 875,
+    tick = K.IG_MAINMENU_OPTION_CHECKBOX_ON or 856,
+    coin = K.LOOT_WINDOW_COIN_SOUND or 120,
+    done = K.IG_QUEST_LIST_COMPLETE or 878,
+    goal = K.LEVELUP or 888,
+    stop = K.IG_QUEST_LIST_CLOSE or 876,
+  })[kind]
+  if id then pcall(PlaySound, id, "Master") end
+end
+local function itemName(id) return C.ItemName and C.ItemName(id) or tostring(id) end
+local function quality(id)
+  local it = D.db.item and D.db.item[id]
+  local q = it and it[2]
+  if q == nil and GetItemInfo then local ok, _, _, qq = pcall(GetItemInfo, id); if ok and type(qq) == "number" then q = qq end end
+  return q
+end
+local function sellPrice(id)
+  if GetItemInfo then
+    local ok, _, _, _, _, _, _, _, _, _, _, price = pcall(GetItemInfo, id)
+    if ok and type(price) == "number" and not I.Secret(price) and price > 0 then return price end
+  end
+  local p = D.db.iprice and D.db.iprice[id]
+  if type(p) ~= "table" then local full = rawget(_G, "ForeverDBFull"); p = full and full.iprice and full.iprice[id] end
+  return type(p) == "table" and tonumber(p[2]) or 0
+end
+local function bagCount(id)
+  local f = (C_Item and C_Item.GetItemCount) or GetItemCount
+  if not f then return 0 end
+  local ok, n = pcall(f, id)
+  return (ok and type(n) == "number" and not I.Secret(n)) and n or 0
+end
+local function clock(sec)
+  sec = math.max(0, math.floor(sec or 0))
+  local h, m, s = math.floor(sec / 3600), math.floor(sec / 60) % 60, sec % 60
+  return h > 0 and ("%d:%02d:%02d"):format(h, m, s) or ("%d:%02d"):format(m, s)
+end
+U.Clock = clock
+
+-- ------------------------------------------------------------------ what the route's nodes / creatures give
+local byObj, byNpc
+local function dropIndex(keys)
+  local db = D.db
+  local want = {}
+  for _, k in ipairs(keys) do want[k] = true end
+  if not byObj then
+    byObj = {}
+    for item, l in pairs(db.odrop or {}) do
+      for k = 1, #l - 1, 2 do
+        local o = l[k]
+        if type(o) == "number" then
+          local t = byObj[o]
+          if not t then t = {}; byObj[o] = t end
+          t[item] = l[k + 1] or 0
+        end
+      end
+    end
+  end
+  byNpc = byNpc or {}
+  local missing = {}
+  for _, k in ipairs(keys) do
+    local id = tonumber(k:sub(2))
+    if k:sub(1, 1) == "c" and id and not byNpc[id] then missing[id] = true; byNpc[id] = {} end
+  end
+  if next(missing) then
+    for _, tbl in ipairs({ db.drop or {}, db.skin or {} }) do
+      for item, l in pairs(tbl) do
+        for k = 1, #l - 1, 2 do
+          local n = l[k]
+          if missing[n] then byNpc[n][item] = math.max(byNpc[n][item] or 0, l[k + 1] or 0) end
+        end
+      end
+    end
+  end
+end
+-- { { item, chance (0-1) }, ... } best first, the route's own item first; no grey items
+function U.Options(route)
+  dropIndex(route.keys)
+  -- (the chance per node / creature on this route: each source's chance weighed by how many of its spots
+  -- the route has - one rare mob's 100% drop doesn't beat what every creature there drops)
+  local best, total = {}, 0
+  for _, k in ipairs(route.keys) do total = total + ((route.counts and route.counts[k]) or 1) end
+  for _, k in ipairs(route.keys) do
+    local id = tonumber(k:sub(2))
+    local share = ((route.counts and route.counts[k]) or 1) / math.max(1, total)
+    local t = (k:sub(1, 1) == "o" and byObj[id]) or (k:sub(1, 1) == "c" and byNpc[id]) or {}
+    for item, ch in pairs(t) do
+      if (quality(item) or 1) >= 1 then best[item] = (best[item] or 0) + (ch > 0 and ch or 1) * share end
+    end
+    -- (a node matched by its name - WoW Forever's own veins, no loot table yet - gives the route's item)
+    if k:sub(1, 1) == "o" and not t[route.item] then best[route.item] = (best[route.item] or 0) + 10000 * share end
+  end
+  local out = {}
+  for item, ch in pairs(best) do if item ~= route.item then out[#out + 1] = { item, ch / 10000 } end end
+  table.sort(out, function(a, b) return a[2] > b[2] end)
+  table.insert(out, 1, { route.item, (best[route.item] or 10000) / 10000 })
+  for k = #out, 9, -1 do out[k] = nil end
+  return out
+end
+
+-- ------------------------------------------------------------------ the goal window
+local ask
+local function buildAsk()
+  ask = CreateFrame("Frame", "EyeKneedGoal", UIParent)
+  ask:SetSize(340, 380)
+  T.Panel(ask, true)
+  ask:SetFrameStrata("DIALOG")
+  ask:SetPoint("CENTER", 0, 60)
+  ask:EnableMouse(true)
+  tinsert(UISpecialFrames, "EyeKneedGoal")
+  ask.title = T.Text(ask, 14, T.c.gold)
+  ask.title:SetPoint("TOPLEFT", 14, -12)
+  ask.title:SetPoint("RIGHT", ask, "RIGHT", -14, 0)
+  ask.title:SetJustifyH("LEFT")
+  ask.sub = T.Text(ask, 10, T.c.dim)
+  ask.sub:SetPoint("TOPLEFT", ask.title, "BOTTOMLEFT", 0, -3)
+  ask.sub:SetPoint("RIGHT", ask, "RIGHT", -14, 0)
+  ask.sub:SetJustifyH("LEFT")
+  ask.q = T.Text(ask, 12, T.c.text)
+  ask.q:SetPoint("TOPLEFT", 14, -56)
+  ask.q:SetText("What are you after?")
+  ask.opts = {}
+  for i = 1, 8 do
+    local b = CreateFrame("Button", nil, ask)
+    b:SetSize(312, 24)
+    b:SetPoint("TOPLEFT", 14, -76 - (i - 1) * 26)
+    b.bg = T.RFill(b, "bg2")
+    T.Border(b, T.c.line)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(18, 18)
+    b.icon:SetPoint("LEFT", 4, 0)
+    b.name = T.Text(b, 11, T.c.text)
+    b.name:SetPoint("LEFT", b.icon, "RIGHT", 6, 0)
+    b.ch = T.Text(b, 10, T.c.dim)
+    b.ch:SetPoint("RIGHT", -6, 0)
+    b:SetScript("OnClick", function(s) ask.pick = s.item; ask:Paint() end)
+    ask.opts[i] = b
+  end
+  ask.howMany = T.Text(ask, 12, T.c.text)
+  ask.howMany:SetText("How many?")
+  ask.minus = T.Button(ask, "-", 24, 22)
+  ask.plus = T.Button(ask, "+", 24, 22)
+  ask.num = T.Text(ask, 14, T.c.gold)
+  ask.num:SetWidth(50)
+  ask.num:SetJustifyH("CENTER")
+  ask.minus:SetScript("OnClick", function() ask.n = math.max(1, ask.n - (IsShiftKeyDown and IsShiftKeyDown() and 20 or 5)); if ask.n == 0 then ask.n = 1 end; ask:Paint() end)
+  ask.plus:SetScript("OnClick", function() ask.n = (ask.n == 1 and 0 or ask.n) + (IsShiftKeyDown and IsShiftKeyDown() and 20 or 5); ask:Paint() end)
+  ask.minus.tip, ask.plus.tip = "5 fewer (Shift: 20)", "5 more (Shift: 20)"
+  ask.go = T.Button(ask, "Start", 100, 24, true)
+  ask.go:SetPoint("BOTTOMRIGHT", -14, 12)
+  ask.go:SetScript("OnClick", function() ask:Hide(); U.Start(ask.route, ask.pick, ask.n) end)
+  ask.free = T.Button(ask, "No goal, just farm", 130, 24)
+  ask.free:SetPoint("RIGHT", ask.go, "LEFT", -6, 0)
+  ask.free.tip = "Run the route until you end it yourself."
+  ask.free:SetScript("OnClick", function() ask:Hide(); U.Start(ask.route, nil, nil) end)
+  ask.cancel = T.Button(ask, "x", 20, 20)
+  ask.cancel:SetPoint("TOPRIGHT", -8, -8)
+  ask.cancel:SetScript("OnClick", function() ask:Hide() end)
+  function ask:Paint()
+    local shown = 0
+    for i, b in ipairs(self.opts) do
+      local o = self.options[i]
+      b.item = o and o[1]
+      if o then
+        shown = i
+        b.icon:SetTexture(R.ItemIcon(o[1]))
+        b.name:SetText(itemName(o[1]))
+        b.ch:SetText(o[2] >= 0.995 and "every time" or o[2] >= 0.001 and (o[2] >= 0.1 and ("%d%%"):format(math.floor(o[2] * 100 + 0.5)) or ("%.1f%%"):format(o[2] * 100)) or "sometimes")
+        local on = o[1] == self.pick
+        T.SetBorderColor(b, T.rgba(on and T.c.gold or T.c.line))
+        b.name:SetTextColor(T.rgba(on and T.c.gold or T.c.text))
+        b:Show()
+      else
+        b:Hide()
+      end
+    end
+    local y = -76 - shown * 26 - 10
+    self.howMany:ClearAllPoints(); self.howMany:SetPoint("TOPLEFT", 14, y - 3)
+    self.minus:ClearAllPoints(); self.minus:SetPoint("TOPLEFT", 100, y)
+    self.num:ClearAllPoints(); self.num:SetPoint("LEFT", self.minus, "RIGHT", 4, 0)
+    self.plus:ClearAllPoints(); self.plus:SetPoint("LEFT", self.num, "RIGHT", 4, 0)
+    self.num:SetText(self.n)
+    self:SetHeight(-y + 70)
+  end
+  ask:Hide()
+end
+function U.Ask(route)
+  if not route then return end
+  if not ask then buildAsk() end
+  ask.route = route
+  ask.options = U.Options(route)
+  ask.pick = route.item
+  local ch = ask.options[1] and ask.options[1][2] or 1
+  ask.n = ch >= 0.3 and 20 or 5
+  ask.title:SetText(itemName(route.item) .. " - " .. route.zone)
+  local d = R.Describe(route)
+  local ok, why = R.Need(route)
+  ask.sub:SetText(d[1] .. (ok and "" or ("\n|cffe05a4a" .. why .. "|r")))
+  ask:Paint()
+  ask:Show()
+end
+
+-- ------------------------------------------------------------------ the tracker (while running)
+local panel
+local function buildPanel()
+  local P = CreateFrame("Frame", "EyeKneedRun", UIParent)
+  P:SetSize(250, 200)
+  T.Panel(P, true)
+  panel = P
+  P:SetFrameStrata("MEDIUM")
+  P:EnableMouse(true)
+  P:SetMovable(true)
+  P:SetClampedToScreen(true)
+  P:RegisterForDrag("LeftButton")
+  P:SetScript("OnDragStart", P.StartMoving)
+  P:SetScript("OnDragStop", function(s)
+    s:StopMovingOrSizing()
+    local p, _, rp, x, y = s:GetPoint()
+    I.db.runAt = { p, rp, x, y }
+  end)
+  local at = I.db.runAt
+  if type(at) == "table" then P:SetPoint(at[1], UIParent, at[2], at[3], at[4]) else P:SetPoint("RIGHT", UIParent, "RIGHT", -60, 60) end
+  P.icon = P:CreateTexture(nil, "ARTWORK")
+  P.icon:SetSize(24, 24)
+  P.icon:SetPoint("TOPLEFT", 10, -9)
+  P.title = T.Text(P, 12, T.c.gold)
+  P.title:SetPoint("TOPLEFT", P.icon, "TOPRIGHT", 6, 0)
+  P.title:SetPoint("RIGHT", P, "RIGHT", -10, 0)
+  P.title:SetJustifyH("LEFT")
+  P.title:SetWordWrap(false)
+  P.status = T.Text(P, 10, T.c.dim)
+  P.status:SetPoint("TOPLEFT", P.title, "BOTTOMLEFT", 0, -2)
+  P.status:SetPoint("RIGHT", P, "RIGHT", -10, 0)
+  P.status:SetJustifyH("LEFT")
+  P.timer = T.Text(P, 20, T.c.text)
+  P.timer:SetPoint("TOPLEFT", 10, -40)
+  P.rate = T.Text(P, 10, T.c.dim)
+  P.rate:SetPoint("BOTTOMRIGHT", P, "TOPRIGHT", -10, -60)
+  P.rate:SetJustifyH("RIGHT")
+  -- the goal bar
+  P.bar = CreateFrame("Frame", nil, P)
+  P.bar:SetSize(230, 14)
+  P.bar:SetPoint("TOPLEFT", 10, -68)
+  P.bar.bg = T.RFill(P.bar, "bg2")
+  T.Border(P.bar, T.c.line)
+  P.bar.fill = P.bar:CreateTexture(nil, "ARTWORK")
+  P.bar.fill:SetPoint("TOPLEFT", 1, -1)
+  P.bar.fill:SetPoint("BOTTOMLEFT", 1, 1)
+  P.bar.fill:SetColorTexture(0.88, 0.69, 0.29, 0.9)
+  P.bar.text = T.Text(P.bar, 10, T.c.text)
+  P.bar.text:SetPoint("CENTER")
+  -- gold (hover: the money and each grey item's price)
+  P.gold = CreateFrame("Frame", nil, P)
+  P.gold:SetSize(230, 16)
+  P.gold:SetPoint("TOPLEFT", 10, -88)
+  P.gold:EnableMouse(true)
+  P.gold.text = T.Text(P.gold, 11, T.c.text)
+  P.gold.text:SetPoint("LEFT")
+  P.gold:SetScript("OnEnter", function(s) if run then GameTooltip:SetOwner(s, "ANCHOR_RIGHT"); U.GoldTip(GameTooltip, run); GameTooltip:Show() end end)
+  P.gold:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  P.lines = {}
+  for i = 1, 6 do
+    local l = CreateFrame("Frame", nil, P)
+    l:SetSize(230, 16)
+    l:SetPoint("TOPLEFT", 10, -108 - (i - 1) * 17)
+    l.icon = l:CreateTexture(nil, "ARTWORK")
+    l.icon:SetSize(14, 14)
+    l.icon:SetPoint("LEFT")
+    l.text = T.Text(l, 10, T.c.text)
+    l.text:SetPoint("LEFT", l.icon, "RIGHT", 5, 0)
+    l.text:SetPoint("RIGHT", l, "RIGHT", -40, 0)
+    l.text:SetJustifyH("LEFT")
+    l.text:SetWordWrap(false)
+    l.n = T.Text(l, 10, T.c.gold)
+    l.n:SetPoint("RIGHT")
+    P.lines[i] = l
+  end
+  P.more = T.Text(P, 10, T.c.dim)
+  P.endBtn = T.Button(P, "End route", 80, 20)
+  P.endBtn:SetPoint("BOTTOMRIGHT", -10, 8)
+  P.endBtn:SetScript("OnClick", function() U.Finish("ended") end)
+  P.map = T.Button(P, "Map", 50, 20)
+  P.map:SetPoint("RIGHT", P.endBtn, "LEFT", -4, 0)
+  P.map:SetScript("OnClick", function() if run then R.ShowOnMap(run.route) end end)
+  P.acc = 0
+  P:SetScript("OnUpdate", function(s, el)
+    s.acc = s.acc + el
+    if s.acc < 0.25 then return end
+    s.acc = 0
+    U.Tick()
+    U.Paint()
+  end)
+  P:Hide()
+end
+local function totals(r)
+  local junk = 0
+  for _, j in pairs(r.junk) do junk = junk + j.n * j.each end
+  return r.money + junk, junk
+end
+U.Totals = totals
+function U.GoldTip(tt, r)
+  local total, junk = totals(r)
+  tt:AddLine("Gold this run: " .. I.Money(total), 1, 0.82, 0)
+  tt:AddDoubleLine("Money looted", I.Money(r.money), 1, 1, 1, 1, 1, 1)
+  local list = {}
+  for id, j in pairs(r.junk) do list[#list + 1] = { id, j } end
+  table.sort(list, function(a, b) return a[2].n * a[2].each > b[2].n * b[2].each end)
+  for _, e in ipairs(list) do
+    tt:AddDoubleLine(itemName(e[1]) .. (e[2].n > 1 and (" x" .. e[2].n) or ""), I.Money(e[2].n * e[2].each), 0.62, 0.62, 0.62, 1, 1, 1)
+  end
+  if #list > 0 then tt:AddLine("Grey items from creatures count at what a vendor pays.", 0.6, 0.6, 0.6, true) end
+end
+local function elapsed(r) return r.t0 and ((r.t1 or now()) - r.t0) or 0 end
+U.Elapsed = elapsed
+local function goalGot(r)
+  if not r.goal then return 0 end
+  return math.max(r.items[r.goalItem] or 0, bagCount(r.goalItem) - (r.bag0 or 0))
+end
+U.GoalGot = goalGot
+function U.Paint()
+  local P, r = panel, run
+  if not (P and r) then return end
+  P.icon:SetTexture(R.ItemIcon(r.goalItem or r.route.item))
+  P.title:SetText(itemName(r.route.item) .. " - " .. r.route.zone)
+  local n = #r.route.stops
+  if r.phase == "travel" then
+    local here = D:PlayerPos()
+    local _, d = R.Entry(r.route, here)
+    P.status:SetText("On the way to the route" .. (d and (" - " .. I.Yards(d)) or ""))
+    P.timer:SetText("--:--")
+  else
+    P.status:SetText(("Stop %d / %d  -  lap %d"):format(r.idx, n, r.lap + 1))
+    P.timer:SetText(clock(elapsed(r)))
+  end
+  local total = totals(r)
+  local hrs = math.max(elapsed(r), 60) / 3600
+  P.rate:SetText(r.t0 and (I.Money(math.floor(total / hrs)) .. " an hour") or "")
+  if r.goal then
+    local got = goalGot(r)
+    P.bar.fill:SetWidth(math.max(1, 228 * math.min(1, got / r.goal)))
+    P.bar.text:SetText(("%s  %d / %d"):format(itemName(r.goalItem), got, r.goal))
+  else
+    local g = r.items[r.route.item] or 0
+    P.bar.fill:SetWidth(1)
+    P.bar.text:SetText(("%s  %d  (no goal)"):format(itemName(r.route.item), g))
+  end
+  P.gold.text:SetText("|TInterface\\MoneyFrame\\UI-GoldIcon:12|t " .. I.Money(total) .. "   |cff9a9a9a(" .. r.nodes .. " gathered, " .. r.kills .. " looted)|r")
+  local list = {}
+  for id, c in pairs(r.items) do list[#list + 1] = { id, c } end
+  table.sort(list, function(a, b) return a[2] > b[2] end)
+  local shown = 0
+  for i, l in ipairs(P.lines) do
+    local e = list[i]
+    if e then
+      shown = i
+      l.icon:SetTexture(R.ItemIcon(e[1]))
+      l.text:SetText(itemName(e[1]))
+      l.n:SetText("x" .. e[2])
+      l:Show()
+    else
+      l:Hide()
+    end
+  end
+  P.more:ClearAllPoints()
+  P.more:SetPoint("TOPLEFT", 10, -108 - shown * 17)
+  P.more:SetText(#list > 6 and ("+ " .. (#list - 6) .. " more") or (#list == 0 and "Nothing yet - loot comes in here." or ""))
+  P:SetHeight(108 + math.max(shown, 1) * 17 + (#list > 6 and 16 or 0) + 36)
+end
+
+-- ------------------------------------------------------------------ leading round the loop
+local busy = false                          -- (our own Stop / Aim calls: not a "you stopped it")
+local function aimStop()
+  local r = run
+  if not r then return end
+  local pt = R.Pt(r.route, r.idx)
+  busy = true
+  TK:Aim({ pt = pt, label = ("%s %d/%d"):format(r.route.zone, r.idx, #r.route.stops),
+    sub = itemName(r.route.item) .. " route", key = "route:" .. r.route.id, radius = STOP_R, final = false })
+  busy = false
+  TK.onReach = function() U.Next() end
+  if R.DrawMap then R.DrawMap() end
+end
+function U.Next()
+  local r = run
+  if not (r and r.phase == "run") then return end
+  local n = #r.route.stops
+  r.idx = r.idx % n + 1
+  if r.idx == r.first then r.lap = r.lap + 1 end
+  r.visited = r.visited + 1
+  aimStop()
+end
+local function begin()
+  local r = run
+  if not r or r.phase ~= "travel" then return end
+  r.phase = "run"
+  r.t0 = now()
+  r.bag0 = r.goalItem and bagCount(r.goalItem) or 0
+  local idx = R.Entry(r.route, D:PlayerPos())
+  r.idx, r.first = idx, idx
+  busy = true
+  TK:Stop("route")
+  busy = false
+  snd("start")
+  I:Print(("Route started: |cffe0b04a%s|r, %d stops.%s"):format(r.route.zone, #r.route.stops,
+    r.goal and (" Goal: " .. r.goal .. " " .. itemName(r.goalItem) .. ".") or ""))
+  aimStop()
+  U.Paint()
+end
+-- every quarter second: close to the route (travel) -> begin; running: a later stop nearer than this one -> skip on
+function U.Tick()
+  local r = run
+  if not r then return end
+  local here = D:PlayerPos()
+  if not here or here.i ~= r.route.inst then return end
+  if r.phase == "travel" then
+    local _, d = R.Entry(r.route, here)
+    if d and d <= START_R then begin() end
+  elseif r.phase == "run" then
+    local n = #r.route.stops
+    local d0 = D.Dist(here, R.Pt(r.route, r.idx))
+    local nxt = r.idx % n + 1
+    local d1 = D.Dist(here, R.Pt(r.route, nxt))
+    if d1 < d0 and d1 < STOP_R * 1.6 then U.Next() end
+    if r.goal and goalGot(r) >= r.goal then U.Finish("goal") end
+  end
+end
+I:On("IN_STOPPED", function(why)
+  local r = run
+  if busy or not r then return end
+  if r.phase == "travel" then
+    if why == "arrived" then begin()
+    elseif why ~= "new" then run = nil; if panel then panel:Hide() end; I:Print("Route cancelled.") end
+  elseif r.phase == "run" and why ~= "route" then
+    U.Finish(why == "new" and "replaced" or "ended")
+  end
+end)
+
+function U.Start(route, goalItem, n)
+  if run then U.Finish("replaced", true) end
+  run = { route = route, phase = "travel", goalItem = goalItem or route.item, goal = goalItem and n or nil,
+    items = {}, junk = {}, money = 0, nodes = 0, kills = 0, seen = {}, lap = 0, visited = 0, idx = 1, first = 1 }
+  if not panel then buildPanel() end
+  panel:Show()
+  U.Paint()
+  local here = D:PlayerPos()
+  local k, d = R.Entry(route, here)
+  if d and d <= START_R then begin() return end
+  -- (to the nearest stop: the guide picks flights, boats, your hearthstone)
+  local c = { name = route.zone .. " route (" .. itemName(route.item) .. ")", pt = R.Pt(route, k), key = "route:" .. route.id }
+  busy = true
+  I:Go(c, "guide")
+  busy = false
+end
+function U.Route() return run and run.route end
+function U.Index() return run and run.idx end
+function U.Current() return run end
+
+-- ------------------------------------------------------------------ loot
+local snap, windowSeen, lootOpen, lastLoot, lastMoney = {}, false, false, -10, nil
+local function sourceOf(slot)
+  if not GetLootSourceInfo then return nil end
+  local ok, guid = pcall(GetLootSourceInfo, slot)
+  if not ok or type(guid) ~= "string" or I.Secret(guid) then return nil end
+  return guid
+end
+local function takeSnapshot()
+  if windowSeen or not (run and run.phase == "run") then return end
+  windowSeen = true
+  wipe(snap)
+  local okN, n = pcall(GetNumLootItems)
+  for slot = 1, (okN and type(n) == "number" and n or 0) do
+    local link = GetLootSlotLink and GetLootSlotLink(slot)
+    local id = type(link) == "string" and not I.Secret(link) and tonumber(link:match("item:(%d+)"))
+    local ok, _, _, qty, _, q = pcall(GetLootSlotInfo, slot)
+    local guid = sourceOf(slot)
+    local mob = guid == nil or not guid:find("^GameObject")
+    if guid and not run.seen[guid] then
+      run.seen[guid] = true
+      if guid:find("^GameObject") then run.nodes = run.nodes + 1 else run.kills = run.kills + 1 end
+    end
+    if id then
+      snap[slot] = { id = id, n = (ok and type(qty) == "number" and qty > 0) and qty or 1, q = (ok and type(q) == "number") and q or quality(id), mob = mob }
+    end
+  end
+end
+U.Snapshot = takeSnapshot
+local function got(s)
+  local r = run
+  if not (r and r.phase == "run" and s) then return end
+  if s.q == 0 and s.mob then
+    local j = r.junk[s.id]
+    if not j then j = { n = 0, each = sellPrice(s.id) }; r.junk[s.id] = j end
+    j.n = j.n + s.n
+  else
+    r.items[s.id] = (r.items[s.id] or 0) + s.n
+  end
+  if r.goal and goalGot(r) >= r.goal then I.After(0.3, function() if run == r and r.phase == "run" then U.Finish("goal") end end) end
+end
+U.Got = got
+I:On("LOOT_READY", function() lootOpen = true; takeSnapshot() end)
+I:On("LOOT_OPENED", function() lootOpen = true; takeSnapshot() end)
+I:On("LOOT_SLOT_CLEARED", function(slot) local s = snap[slot]; snap[slot] = nil; got(s) end)
+I:On("LOOT_CLOSED", function() lootOpen, windowSeen, lastLoot = false, false, now(); wipe(snap) end)
+I:On("PLAYER_MONEY", function()
+  local m = GetMoney and GetMoney()
+  if type(m) ~= "number" or I.Secret(m) then return end
+  local d = lastMoney and (m - lastMoney) or 0
+  lastMoney = m
+  if run and run.phase == "run" and d > 0 and (lootOpen or now() - lastLoot < 1.5) then run.money = run.money + d end
+end)
+I:On("PLAYER_LOGIN", function() lastMoney = GetMoney and GetMoney() end)
+
+-- ------------------------------------------------------------------ the end: the animated breakdown
+function U.Finish(why, quiet)
+  local r = run
+  if not r then return end
+  run = nil
+  r.t1 = now()
+  r.why = why
+  if panel then panel:Hide() end
+  if why ~= "replaced" or not quiet then
+    busy = true
+    TK:Stop("route")
+    busy = false
+  end
+  if R.DrawMap then R.DrawMap() end
+  if not r.t0 then I:Print("Route cancelled.") return end
+  -- (kept: the last 20 runs)
+  local total = totals(r)
+  I.db.runs = I.db.runs or {}
+  table.insert(I.db.runs, 1, { item = r.route.item, zone = r.route.zone, secs = math.floor(r.t1 - r.t0), gold = total,
+    nodes = r.nodes, kills = r.kills, goal = r.goal, goalItem = r.goalItem, got = goalGot(r), at = time and time() or 0 })
+  for k = #I.db.runs, 21, -1 do I.db.runs[k] = nil end
+  I:Print(("Route %s: %s, %s, %d gathered, %d looted."):format(why == "goal" and "complete" or "ended", clock(r.t1 - r.t0),
+    I.Money(total), r.nodes, r.kills))
+  if not quiet then U.Breakdown(r) end
+end
+
+local done
+local LINES = 12
+local function buildDone()
+  done = CreateFrame("Frame", "EyeKneedRunDone", UIParent)
+  done:SetSize(380, 460)
+  T.Panel(done, true)
+  done:SetFrameStrata("DIALOG")
+  done:SetPoint("CENTER", 0, 40)
+  done:EnableMouse(true)
+  done:SetMovable(true)
+  done:RegisterForDrag("LeftButton")
+  done:SetScript("OnDragStart", done.StartMoving)
+  done:SetScript("OnDragStop", done.StopMovingOrSizing)
+  tinsert(UISpecialFrames, "EyeKneedRunDone")
+  done.banner = T.Text(done, 20, T.c.gold)
+  done.banner:SetPoint("TOP", 0, -16)
+  done.sub = T.Text(done, 11, T.c.dim)
+  done.sub:SetPoint("TOP", done.banner, "BOTTOM", 0, -4)
+  done.rows = {}
+  for i = 1, LINES do
+    local l = CreateFrame("Frame", nil, done)
+    l:SetSize(350, 26)
+    l:SetPoint("TOPLEFT", 15, -64 - (i - 1) * 28)
+    l.icon = l:CreateTexture(nil, "ARTWORK")
+    l.icon:SetSize(20, 20)
+    l.icon:SetPoint("LEFT")
+    l.label = T.Text(l, 11, T.c.text)
+    l.label:SetPoint("TOPLEFT", l.icon, "TOPRIGHT", 6, 1)
+    l.value = T.Text(l, 13, T.c.gold)
+    l.value:SetPoint("TOPRIGHT", 0, 1)
+    l.value:SetJustifyH("RIGHT")
+    l.bar = CreateFrame("Frame", nil, l)
+    l.bar:SetSize(324, 5)
+    l.bar:SetPoint("BOTTOMLEFT", l.icon, "BOTTOMRIGHT", 6, -1)
+    l.bar.bg = l.bar:CreateTexture(nil, "BACKGROUND")
+    l.bar.bg:SetAllPoints()
+    l.bar.bg:SetColorTexture(1, 1, 1, 0.08)
+    l.bar.fill = l.bar:CreateTexture(nil, "ARTWORK")
+    l.bar.fill:SetPoint("TOPLEFT")
+    l.bar.fill:SetPoint("BOTTOMLEFT")
+    l.bar.fill:SetColorTexture(0.88, 0.69, 0.29, 0.95)
+    l.bar.fill:SetWidth(1)
+    l:SetAlpha(0)
+    done.rows[i] = l
+  end
+  done.goal = T.Text(done, 14, T.c.text)
+  done.again = T.Button(done, "Run it again", 110, 24)
+  done.again:SetPoint("BOTTOMLEFT", 15, 12)
+  done.again:SetScript("OnClick", function() done:Hide(); if done.route then U.Ask(done.route) end end)
+  done.close = T.Button(done, "Close", 90, 24, true)
+  done.close:SetPoint("BOTTOMRIGHT", -15, 12)
+  done.close:SetScript("OnClick", function() done:Hide() end)
+  done:Hide()
+end
+-- the lines, in the order they count up: { icon, label, value, fmt, bar (0-1), sound }
+local function linesOf(r)
+  local secs = math.floor(r.t1 - r.t0)
+  local hrs = math.max(secs, 60) / 3600
+  local total, junk = totals(r)
+  local L = {}
+  L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", label = "Time", value = secs, fmt = clock }
+  L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Map_01", label = "Stops walked (" .. (r.lap) .. (r.lap == 1 and " lap" or " laps") .. ")",
+    value = r.visited, fmt = tostring, bar = math.min(1, r.visited / math.max(1, #r.route.stops)) }
+  if r.nodes > 0 then
+    L[#L + 1] = { icon = r.route.kind == "herb" and "Interface\\Icons\\INV_Misc_Flower_02" or "Interface\\Icons\\Trade_Mining",
+      label = (r.route.kind == "herb" and "Herbs picked" or "Veins mined") .. ("  (%.0f an hour)"):format(r.nodes / hrs), value = r.nodes, fmt = tostring }
+  end
+  if r.kills > 0 then
+    L[#L + 1] = { icon = "Interface\\Icons\\Ability_Rogue_Eviscerate", label = ("Creatures looted  (%.0f an hour)"):format(r.kills / hrs),
+      value = r.kills, fmt = tostring }
+  end
+  local list = {}
+  for id, c in pairs(r.items) do list[#list + 1] = { id, c } end
+  table.sort(list, function(a, b) return a[2] > b[2] end)
+  local top = list[1] and list[1][2] or 1
+  local worth = 0
+  for k, e in ipairs(list) do
+    local pr = I.Prices and I.Prices.Get(e[1])
+    if pr then worth = worth + pr.min * e[2] end
+    if k <= 5 then
+      L[#L + 1] = { icon = R.ItemIcon(e[1]), label = itemName(e[1]) .. ("  (%.0f an hour)"):format(e[2] / hrs), value = e[2],
+        fmt = function(v) return "x" .. v end, bar = e[2] / top, sound = "tick" }
+    end
+  end
+  if #list > 5 then L[#L + 1] = { label = "+ " .. (#list - 5) .. " more kinds of items", value = #list - 5, fmt = function() return "" end } end
+  L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_01", label = "Gold" .. (junk > 0 and " (money + grey items)" or "") ..
+    "  (" .. I.Money(math.floor(total / hrs)) .. " an hour)", value = total, fmt = I.Money, sound = "coin", gold = true }
+  if worth > 0 then
+    L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_02", label = "Worth at the auction house (lowest prices)", value = worth,
+      fmt = I.Money, sound = "coin", gold = true }
+  end
+  return L
+end
+U.LinesOf = linesOf
+function U.Breakdown(r)
+  if not done then buildDone() end
+  done.route = r.route
+  done.r = r
+  local reached = r.goal and goalGot(r) >= r.goal
+  done.banner:SetText(reached and "Route complete!" or "Route ended")
+  done.sub:SetText(itemName(r.route.item) .. " - " .. r.route.zone)
+  local L = linesOf(r)
+  done.L = L
+  for i, l in ipairs(done.rows) do
+    local e = L[i]
+    l:SetAlpha(0)
+    l.e = e
+    if e then
+      l.icon:SetTexture(e.icon)
+      l.icon:SetShown(e.icon ~= nil)
+      l.label:SetText(e.label)
+      l.value:SetText(e.fmt(0))
+      l.bar:SetShown(e.bar ~= nil)
+      l.bar.fill:SetWidth(1)
+      l:Show()
+    else
+      l:Hide()
+    end
+  end
+  local n = math.min(#L, LINES)
+  done.goal:ClearAllPoints()
+  done.goal:SetPoint("TOP", 0, -64 - n * 28 - 8)
+  done.goal:SetText("")
+  if r.goal then
+    done.goal:SetText(("Goal: %d / %d %s"):format(0, r.goal, itemName(r.goalItem)))
+  end
+  done:SetHeight(64 + n * 28 + (r.goal and 40 or 10) + 46)
+  done.banner:SetAlpha(0)
+  done.t = 0
+  done.gotGoal, done.played = goalGot(r), {}
+  done:SetScript("OnUpdate", U.Animate)
+  done:Show()
+  snd(reached and "done" or "stop")
+end
+-- the animation: the banner pops in, then each line fades in and counts up (0.7 s, easing out) with its bar
+-- filling; gold counts with coin sounds; the goal fills last and rings when it's reached
+local START, GAP, COUNT = 0.45, 0.42, 0.7
+local function ease(x) x = math.max(0, math.min(1, x)); return 1 - (1 - x) ^ 3 end
+function U.Animate(self, el)
+  self.t = self.t + el
+  local t = self.t
+  local b = ease(t / 0.35)
+  self.banner:SetAlpha(b)
+  if self.banner.SetScale then self.banner:SetScale(0.6 + 0.4 * b + 0.15 * math.sin(math.min(1, t / 0.35) * math.pi)) end
+  local n = math.min(#self.L, LINES)
+  for i = 1, n do
+    local l = self.rows[i]
+    local e = l.e
+    local t0 = START + (i - 1) * GAP
+    if t >= t0 then
+      local p = ease((t - t0) / COUNT)
+      l:SetAlpha(math.min(1, (t - t0) / 0.2))
+      l.value:SetText(e.fmt(math.floor(e.value * p + 0.5)))
+      if e.bar then l.bar.fill:SetWidth(math.max(1, 324 * e.bar * p)) end
+      if not self.played[i] then
+        self.played[i] = true
+        snd(e.sound or "tick")
+      end
+      -- (coins keep clinking while gold counts)
+      if e.gold and p < 1 then
+        local k = "c" .. i .. ":" .. math.floor((t - t0) / 0.14)
+        if not self.played[k] then self.played[k] = true; snd("coin") end
+      end
+    end
+  end
+  local r = self.r
+  local tg = START + n * GAP + 0.2
+  if r.goal and t >= tg then
+    local p = ease((t - tg) / 0.9)
+    local shown = math.floor(math.min(self.gotGoal, r.goal) * p + 0.5)
+    if not self.played.goal then self.goal:SetText(("Goal: |cffe0b04a%d|r / %d %s"):format(shown, r.goal, itemName(r.goalItem))) end
+    if p >= 1 and not self.played.goal then
+      self.played.goal = true
+      if self.gotGoal >= r.goal then
+        self.goal:SetText(("|cff4fd1c5Goal reached!|r  %d / %d %s"):format(self.gotGoal, r.goal, itemName(r.goalItem)))
+        snd("goal")
+      end
+    end
+  end
+  if t > tg + 1.5 then self:SetScript("OnUpdate", nil) end
+end
+
+I:Command("route", "the route you're running: /eyekneed route end", function(rest)
+  if (rest or ""):lower():find("end") then if run then U.Finish("ended") else I:Print("No route running.") end
+  elseif run then I:Print(("Running %s - %s, %s so far."):format(itemName(run.route.item), run.route.zone, clock(elapsed(run))))
+  else I:Print("No route running. Look an item up and press Start on its Farm row.") end
+end)
