@@ -285,14 +285,14 @@ local STEPS = {
   { title = "Your list, your order", before = openList, target = function() return menuParts().menu end,
     body = "Drag a row up or down to reorder it.\n\nSlide a row to the left to hide it. The icon beside the gear at the bottom keeps everything you hid, so you can bring it back any time." },
   { title = "Make it yours", before = openList, target = function() return menuParts().menu end, page = "look",
-    body = "Pick a look - it changes on the list right away." },
+    body = "Pick a look - it changes on the list right away. Later on these live in layout mode: click the list's box." },
   { title = "The arrow", before = openList, target = function() return menuParts().menu end, page = "arrow",
-    body = "The arrow points the way while you're guided. Pick how it looks - where it sits is up to you in layout mode, next." },
+    body = "The arrow points the way while you're guided. Pick how it looks here. Where it sits, its size and the line on the maps are in layout mode - click the arrow's box." },
   { title = "Put things where you want them", before = openList, target = function() return menuParts().menu end,
-    body = "Layout mode shows the button, the list, the arrow and the step card in boxes. Drag a box to move it, resize it from its corner, and click it for that thing's own settings - size, look, what goes with it.\n\nIt's behind the gear at the bottom of the list whenever you want it.",
+    body = "Layout mode shows the button, the list, the arrow and the step card in boxes. Drag a box to move it, resize it from its corner, and click it for that thing's own settings - size, look, what goes with it.\n\nThe gear at the bottom of the list: Edit layout and look.",
     extra = { "Edit layout now", function() IN:Stop(true); if I.Layout then I.Layout:Enter() end end } },
   { title = "You're set", logo = true,
-    body = "/eyekneed  opens the list\n/eyekneed tour  shows this tour again\n/eyekneed layout  moves things around\n\nEverything you picked can be changed in Settings, the gear at the bottom of the list.",
+    body = "/eyekneed  opens the list\n/eyekneed layout  where things sit and how they look\n/eyekneed tour  shows this tour again\n\nEverything you picked can be changed in layout mode - click a box. The gear at the bottom of the list gets you there, and has Replay the tour.",
     next = "Done" },
 }
 
