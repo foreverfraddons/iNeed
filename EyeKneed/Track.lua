@@ -482,6 +482,12 @@ local function newLight(plate)
 end
 local function unitIsAim(unit)
   if not (aim and aim.key) then return false end
+  -- (never a creature you can attack: WoW Forever won't let addons measure hostile name plates - it
+  -- reports taint - and a mob you farm wanders anyway)
+  if UnitCanAttack then
+    local ok, can = pcall(UnitCanAttack, "player", unit)
+    if ok and can == true then return false end
+  end
   local key = I.UnitKey(unit)
   if key then return key == aim.key end
   -- (its id is hidden from addons right now: by name)

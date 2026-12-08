@@ -1030,6 +1030,56 @@ local function findItem(item)
   end
 end
 
+-- ------------------------------------------------------------------ items that drop (ForeverDB drop / odrop:
+-- { source, chance per 10000, source, chance, ... })
+-- What to kill for an item (user 2026-12-08): creatures no more than 2 levels above you (lower is fine),
+-- the nearest with the best chance first - a creature that drops it half as often counts as twice as far.
+local DROP_ABOVE = 2
+local function findDrop(item)
+  return function(here)
+    local DB = D.db
+    local src = DB.drop and DB.drop[item] or {}
+    local lv = I.player.level or 1
+    local out, best = {}, 0
+    for k = 1, #src - 1, 2 do
+      local id, ch = src[k], src[k + 1] or 0
+      local n = type(id) == "number" and D:NPC(id)
+      local minLv, maxLv = n and tonumber(n[3]), n and tonumber(n[4])
+      if n and (minLv or 0) <= lv + DROP_ABOVE then
+        local pts = D:Points("c" .. id)
+        if #pts > 0 then
+          local pt, bd = pts[1], nil
+          if here then
+            for _, p in ipairs(pts) do
+              if p.i == here.i then
+                local d = D.Dist(here, p)
+                if not bd or d < bd then pt, bd = p, d end
+              end
+            end
+          end
+          local pct = ch > 0 and ch / 100 or nil
+          local c = { key = "c" .. id, id = id, name = n[1], sub = D:ZoneName(pt), pt = pt, dist = bd, far = bd == nil,
+            sure = true, tags = {}, lines = {}, chance = pct, hostile = true }
+          c.tags[#c.tags + 1] = pct and (pct >= 10 and ("%d%% drop"):format(math.floor(pct + 0.5)) or ("%.1f%% drop"):format(pct)) or "drop rate unknown"
+          c.tags[#c.tags + 1] = "level " .. ((minLv and maxLv and minLv ~= maxLv) and (minLv .. "-" .. maxLv) or tostring(minLv or maxLv or "?"))
+          if (tonumber(n[5]) or 0) > 0 then c.tags[#c.tags + 1] = "elite"; c.rankAdd = 400 end
+          if pct and pct > best then best = pct end
+          out[#out + 1] = c
+        end
+      end
+    end
+    -- (the chance weighs in: dist x best chance / its chance)
+    for _, c in ipairs(out) do
+      local p = c.chance or (best > 0 and best / 4) or 1
+      if c.dist and best > 0 then c.rankAdd = (c.rankAdd or 0) + c.dist * (best / p - 1) end
+    end
+    return sortCands(out, here)
+  end
+end
+C.FindDrop = findDrop
+-- what drops an item at all (any level), for the "Nothing for your level" line
+function C.DropsAny(item) local s = D.db.drop and D.db.drop[item]; return s ~= nil and #s > 0 end
+
 -- ------------------------------------------------------------------ queries
 -- everything you can ask for by name (the six quick ones first)
 function C:Queries()
@@ -1190,8 +1240,14 @@ local function buildNames()
       names[#names + 1] = { n[1]:lower(), id }
     end
   end
+  -- items you can buy, and items that drop from something (to kill for)
+  local seen = {}
   for id in pairs(DB.vend or {}) do
     local it = DB.item and DB.item[id]
+    if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
+  end
+  for id in pairs(DB.drop or {}) do
+    local it = not seen[id] and DB.item and DB.item[id]
     if it and it[1] then items[#items + 1] = { it[1]:lower(), id } end
   end
 end
@@ -1261,16 +1317,27 @@ function C:Search(text, limit)
     if e.item then
       local id = e.item
       local name = D.db.item[id][1]
-      e = q("item" .. id, "Buy: " .. name, (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or C.ICONS.item,
-        findItem(id), { itemID = id })
+      local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or C.ICONS.item
+      local sold = D.db.vend and D.db.vend[id]
+      local drops = D.db.drop and D.db.drop[id]
+      -- (sold somewhere: "Buy" first - the easy way - then what to kill for it)
+      if sold then out[#out + 1] = q("item" .. id, "Buy: " .. name, icon, findItem(id), { itemID = id }) end
+      if drops and #drops > 0 then
+        out[#out + 1] = q("drop" .. id, "Kill for: " .. name, icon, findDrop(id),
+          { itemID = id, kw = "farm drop loot kill", info = function()
+            return { ("Creatures up to level %d (yours + %d) that drop it - the nearest with the best chance first."):format((I.player.level or 1) + DROP_ABOVE, DROP_ABOVE) }
+          end })
+      end
+      e = nil
     elseif e.npc then
       local id = e.npc
       local n = D:NPC(id)
       e = q("npc" .. id, n[1] .. (n[2] and ("  <" .. n[2] .. ">") or ""), C.ICONS.npc,
         function(here) return sortCands(npcCands({ id }, here), here) end, { npcID = id })
     end
-    out[#out + 1] = e
+    if e then out[#out + 1] = e end
   end
+  for k = #out, limit + 1, -1 do out[k] = nil end
   return out
 end
 
