@@ -21,6 +21,27 @@ function D:Load()
   return true
 end
 function D:Ready() return DB ~= nil end
+-- ForeverDB_Full (uncapped drop lists, recipes' reagents and cooldowns): loaded the first time farming routes or
+-- recipe materials need it - never in combat (a big file: a short pause, once a session)
+local fullTried
+function D:Full(quiet)
+  local f = rawget(_G, "ForeverDBFull")
+  if type(f) == "table" then return f end
+  if fullTried or (InCombatLockdown and InCombatLockdown()) then return nil end
+  fullTried = true
+  if not quiet then I:Print("Loading ForeverDB's full data (once a session)...") end
+  loadAddon("ForeverDB_Full")
+  f = rawget(_G, "ForeverDBFull")
+  if type(f) == "table" then I:Fire("IN_FULL_LOADED") end
+  return type(f) == "table" and f or nil
+end
+-- a table from the full data when it's there, else the everyday one
+function D:Table(name)
+  local f = rawget(_G, "ForeverDBFull")
+  local t = type(f) == "table" and f[name]
+  if type(t) == "table" then return t end
+  return DB and DB[name]
+end
 function D:NPC(id) return DB.npc[id] end          -- { name, sub, minLv, maxLv, rank }
 function D:Faction(id) return DB.nfac and DB.nfac[id] end   -- "A", "H", "AH" or nil
 

@@ -69,7 +69,7 @@ local function dropIndex(keys)
   for _, k in ipairs(keys) do want[k] = true end
   if not byObj then
     byObj = {}
-    for item, l in pairs(db.odrop or {}) do
+    for item, l in pairs(D:Table("odrop") or {}) do
       for k = 1, #l - 1, 2 do
         local o = l[k]
         if type(o) == "number" then
@@ -87,7 +87,7 @@ local function dropIndex(keys)
     if k:sub(1, 1) == "c" and id and not byNpc[id] then missing[id] = true; byNpc[id] = {} end
   end
   if next(missing) then
-    for _, tbl in ipairs({ db.drop or {}, db.skin or {} }) do
+    for _, tbl in ipairs({ D:Table("drop") or {}, D:Table("skin") or {} }) do
       for item, l in pairs(tbl) do
         for k = 1, #l - 1, 2 do
           local n = l[k]
@@ -258,8 +258,9 @@ local function buildPanel()
   P.status:SetJustifyH("LEFT")
   P.timer = T.Text(P, 20, T.c.text)
   P.timer:SetPoint("TOPLEFT", 10, -40)
-  P.rate = T.Text(P, 10, T.c.dim)
-  P.rate:SetPoint("BOTTOMRIGHT", P, "TOPRIGHT", -10, -60)
+  P.rate = T.Text(P, 11, T.c.gold)
+  P.rate:SetPoint("BOTTOMLEFT", P.timer, "BOTTOMRIGHT", 10, 2)
+  P.rate:SetPoint("RIGHT", P, "RIGHT", -10, 0)
   P.rate:SetJustifyH("RIGHT")
   -- the goal bar
   P.bar = CreateFrame("Frame", nil, P)
@@ -341,6 +342,15 @@ local function goalGot(r)
   return math.max(r.items[r.goalItem] or 0, bagCount(r.goalItem) - (r.bag0 or 0))
 end
 U.GoalGot = goalGot
+-- the rate that fits the route: ore / herbs / leather / pearls an hour; gold an hour for creatures (cloth,
+-- elementals ... - what they're worth is the money, the greys and what drops)
+function U.RateText(r)
+  local hrs = math.max(elapsed(r), 60) / 3600
+  if r.route.kind == "kill" then return I.Money(math.floor(totals(r) / hrs)) .. " an hour" end
+  local item = r.route.item
+  local n = math.max(r.items[item] or 0, item == r.goalItem and goalGot(r) or 0)
+  return ("%.0f %s an hour"):format(n / hrs, itemName(item))
+end
 function U.Paint()
   local P, r = panel, run
   if not (P and r) then return end
@@ -357,8 +367,7 @@ function U.Paint()
     P.timer:SetText(clock(elapsed(r)))
   end
   local total = totals(r)
-  local hrs = math.max(elapsed(r), 60) / 3600
-  P.rate:SetText(r.t0 and (I.Money(math.floor(total / hrs)) .. " an hour") or "")
+  P.rate:SetText(r.t0 and U.RateText(r) or "")
   if r.goal then
     local got = goalGot(r)
     P.bar.fill:SetWidth(math.max(1, 228 * math.min(1, got / r.goal)))
@@ -621,6 +630,13 @@ local function linesOf(r)
   local total, junk = totals(r)
   local L = {}
   L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", label = "Time", value = secs, fmt = clock }
+  if r.route.kind ~= "kill" then
+    local item = r.route.item
+    local n = math.max(r.items[item] or 0, item == r.goalItem and goalGot(r) or 0)
+    L[#L + 1] = { icon = R.ItemIcon(item), label = itemName(item) .. " an hour", value = math.floor(n / hrs + 0.5), fmt = tostring, sound = "tick" }
+  else
+    L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_02", label = "Gold an hour", value = math.floor(total / hrs), fmt = I.Money, sound = "coin", gold = true }
+  end
   L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Map_01", label = "Stops walked (" .. (r.lap) .. (r.lap == 1 and " lap" or " laps") .. ")",
     value = r.visited, fmt = tostring, bar = math.min(1, r.visited / math.max(1, #r.route.stops)) }
   if r.nodes > 0 then

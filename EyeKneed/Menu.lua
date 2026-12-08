@@ -35,6 +35,8 @@ local function cands(qr)
   return list
 end
 local function where(c, noZone)
+  -- (a recipe / a cooldown: nowhere to go - what it is and its note)
+  if not c.pt then return (c.sub or "") .. (c.note and ("  -  " .. c.note) or "") end
   local parts = {}
   local z = not noZone and D:ZoneName(c.pt)
   if z then parts[#parts + 1] = z end
@@ -116,6 +118,7 @@ local function custom(entry)
   local qb = entry.query and entry.query.buttons
   if qb then return qb end
   local c = entry.cand
+  if c and (c.make or c.get) and I.Craft then return I.Craft.Buttons(c) end
   if c and c.route and I.Routes then
     local item = c.route.item
     return { way = { label = "Routes", tip = "Every route for this, best first.", fn = function() I.Routes.ShowList(item) end },
@@ -331,6 +334,7 @@ local function makeRow(i)
     local others = e.query and function() view.mode, view.query, view.offset = "cands", e.query, 0; refresh() end or nil
     -- right-click: everything you can do with this one
     if button == "RightButton" then
+      if c and (c.make or c.get) then c = nil end
       if I.Teach and (c or e.query) then GameTooltip:Hide(); I.Teach:Context(c, others, e.query or view.query) end
       return
     end
@@ -338,6 +342,7 @@ local function makeRow(i)
     -- hunter's stable. Nothing for anyone / anything else (innkeeper, banker, mailbox, moonwell, anvil,
     -- forge): the other choices nearby are in the right-click menu.
     if c and c.route and I.Routes then GameTooltip:Hide(); M:Close(); I.Routes.ShowList(c.route.item) return end
+    if c and c.make and I.Craft then GameTooltip:Hide(); I.Craft.Show(c.make) return end
     if c and I.Teach and I.Teach:Open(c, nil, shopping(e)) then GameTooltip:Hide() end
   end)
   -- drag a row of the quick list to move it (saved: EyeKneedDB.order)

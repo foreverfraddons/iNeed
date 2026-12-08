@@ -30,6 +30,7 @@ Shop.lua
 Prices.lua
 Routes.lua
 Run.lua
+Crafting.lua
 Layout.lua
 Ellesmere.lua
 Intro.lua

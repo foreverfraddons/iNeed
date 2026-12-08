@@ -80,10 +80,25 @@ R.GUIDES = {
   ["Wool Cloth"] = { "Hillsbrad Foothills", "Duskwood", "Ashenvale" },
   ["Linen Cloth"] = { "Westfall", "Durotar", "The Barrens" },
   ["Rugged Leather"] = { "Un'Goro Crater", "Winterspring", "Feralas" },
+  -- elementals, essences, pearls (Almar's / Warcraft Tavern / Dot Esports / Conquest Capped / RankedBoost farming guides)
+  ["Elemental Earth"] = { "Badlands", "Silithus" }, ["Core of Earth"] = { "Badlands" },
+  ["Elemental Fire"] = { "Un'Goro Crater", "Felwood", "Searing Gorge", "Burning Steppes" },
+  ["Heart of Fire"] = { "Un'Goro Crater", "Searing Gorge", "Burning Steppes" },
+  ["Elemental Water"] = { "Felwood", "Eastern Plaguelands", "Dustwallow Marsh" }, ["Globe of Water"] = { "Dustwallow Marsh", "Swamp of Sorrows" },
+  ["Elemental Air"] = { "Silithus", "Azshara", "Winterspring" }, ["Breath of Wind"] = { "Desolace", "Thousand Needles", "Arathi Highlands" },
+  ["Essence of Earth"] = { "Silithus", "Felwood", "Un'Goro Crater" }, ["Essence of Fire"] = { "Un'Goro Crater", "Felwood" },
+  ["Essence of Water"] = { "Eastern Plaguelands", "Felwood" }, ["Essence of Air"] = { "Silithus", "Winterspring", "Azshara" },
+  ["Living Essence"] = { "Felwood" }, ["Essence of Undeath"] = { "Western Plaguelands", "Eastern Plaguelands" },
+  ["Ichor of Undeath"] = { "Western Plaguelands", "Duskwood" }, ["Demonic Rune"] = { "Felwood", "Blasted Lands" },
+  ["Iridescent Pearl"] = { "Wetlands" }, ["Small Lustrous Pearl"] = { "Westfall", "Darkshore", "Wetlands" },
+  ["Black Pearl"] = { "Azshara", "Feralas", "Dustwallow Marsh", "The Hinterlands", "Desolace" },
+  ["Golden Pearl"] = { "Azshara", "Feralas", "Dustwallow Marsh", "The Hinterlands" },
+  ["Big-mouth Clam"] = { "Azshara", "Feralas", "Dustwallow Marsh", "The Hinterlands" },
   ["Thick Leather"] = { "Feralas", "Stranglethorn Vale", "Tanaris" },
   ["Devilsaur Leather"] = { "Un'Goro Crater" },
 }
-local NODE_SKIP = { "Chest", "Crate", "Box", "Strongbox", "Cache", "TEST", "School of", "Barrel", "Sack", "Footlocker" }
+local NODE_SKIP = { "Chest", "Crate", "Box", "Strongbox", "Cache", "TEST", "Barrel", "Sack", "Footlocker", "Trunk", "Coffer", "Locker" }
+local POOLS = { "^School of ", "^Floating Wreckage", "^Floating Debris", "^Oil Spill", "^Patch of Elemental Water", "^Bloodsail Wreckage" }
 
 local MAX_STOPS, MIN_SPOTS, MIN_STOPS = 50, 6, 3
 local LOOP_SPEED = 7              -- yards a second on foot (a lap's time)
@@ -110,7 +125,11 @@ function R.NodeInfo(obj)
     for _, w in ipairs(NODE_SKIP) do if name:find(w, 1, true) then bad = true end end
     local base = name:gsub("^Ooze Covered ", ""):gsub("^Poor ", "")
     if not bad then
-      if R.MINING[base] then v = { prof = "mining", skill = R.MINING[base], name = name }
+      local pool = false
+      for _, pat in ipairs(POOLS) do if name:find(pat) then pool = true end end
+      if pool then v = { prof = "fish", skill = 1, name = name }
+      elseif base == "Giant Clam" then v = { prof = "clam", name = name }
+      elseif R.MINING[base] then v = { prof = "mining", skill = R.MINING[base], name = name }
       elseif R.HERBS[base] then v = { prof = "herb", skill = R.HERBS[base], name = name }
       elseif base:find(" Vein$") or base:find(" Deposit$") then v = { prof = "mining", skill = 1, name = name } end
     end
@@ -126,16 +145,20 @@ function R.SkinSkill(lv)
 end
 
 -- what gives the item: gathering nodes first; only when there are none, creatures (kill / skin)
-local KILL_MIN, SKIN_MIN, ABOVE = 300, 1000, 2
-function R.Sources(item)
+local KILL_FLOOR, SKIN_MIN, ABOVE = 20, 1000, 2     -- 0.2% at least, and 20% of the best source's chance
+function R.Sources(item, light)
   local db = DB()
+  -- (the full data's uncapped lists: the everyday ForeverDB keeps the best 40 sources per item, and for
+  -- essences those are raid bosses - the open-world elementals farmers kill are further down the list)
+  if not light then D:Full() end
+  local odrop, drop, idrop, skin = D:Table("odrop"), D:Table("drop"), D:Table("idrop"), D:Table("skin")
   local out = { kind = nil }
-  local od = db.odrop and db.odrop[item]
+  local od = odrop and odrop[item]
   if od then
     for k = 1, #od - 1, 2 do
       local obj, ch = od[k], od[k + 1] or 0
       local n = type(obj) == "number" and R.NodeInfo(obj)
-      if n and db.spw["o" .. obj] then
+      if n and n.prof ~= "clam" and db.spw["o" .. obj] then
         out[#out + 1] = { key = "o" .. obj, w = ch > 0 and ch / 10000 or 0.5, prof = n.prof, skill = n.skill, name = n.name }
       end
     end
@@ -153,25 +176,80 @@ function R.Sources(item)
     end
   end
   if #out > 0 then out.kind = out[1].prof; return out end
+  -- creatures: only for crafting materials (trade goods, reagents) - not every item that drops somewhere
+  local it = db.item and db.item[item]
+  local cls = it and tonumber(it[5])
+  if cls ~= 7 and cls ~= 5 then return out end
   local lv = I.player.level or 1
-  local function add(list, min, prof)
+  local byKey = {}
+  -- (chance per 10000; for rare materials - pearls, gems, essences - what counts is relative to the best source)
+  local function add(key, ch, prof, n)
+    local lo, hi = n and tonumber(n[3]) or 1, n and tonumber(n[4]) or 1
+    if lo > lv + ABOVE or not db.spw[key] then return end
+    local s = byKey[key]
+    if s then
+      s.w = s.w + ch / 10000
+      return
+    end
+    s = { key = key, w = ch > 0 and ch / 10000 or 0.005, prof = prof, lo = lo, hi = hi,
+      elite = (tonumber(n and n[5]) or 0) > 0, name = n and n[1], skill = prof == "skin" and R.SkinSkill(lo) or nil }
+    byKey[key] = s
+    out[#out + 1] = s
+  end
+  local cands = {}
+  local function collect(list, mult, prof)
     for k = 1, #(list or {}) - 1, 2 do
-      local id, ch = list[k], list[k + 1] or 0
-      local n = type(id) == "number" and D:NPC(id)
-      local lo, hi = n and tonumber(n[3]) or 1, n and tonumber(n[4]) or 1
-      if n and (ch >= min or ch == 0) and lo <= lv + ABOVE and db.spw["c" .. id] then
-        out[#out + 1] = { key = "c" .. id, w = ch > 0 and ch / 10000 or 0.05, prof = prof, lo = lo, hi = hi,
-          elite = (tonumber(n[5]) or 0) > 0, name = n[1], skill = prof == "skin" and R.SkinSkill(lo) or nil }
+      local id, ch = list[k], (list[k + 1] or 0) * mult
+      if type(id) == "number" then cands[#cands + 1] = { id, ch, prof } end
+    end
+  end
+  collect(drop and drop[item], 1, "kill")
+  -- (inside something a creature drops: a pearl in a Big-mouth Clam - the clam's chance x the pearl's)
+  local inside = idrop and idrop[item]
+  for k = 1, #(inside or {}) - 1, 2 do
+    local box, ch = inside[k], inside[k + 1] or 0
+    if type(box) == "number" and ch >= 50 and drop and drop[box] then collect(drop[box], ch / 10000, "kill") end
+  end
+  local best = 0
+  local w = D:World()
+  local function outside(id)
+    for _, g in ipairs(db.spw["c" .. id] or {}) do if w[g[1]] then return true end end
+    return false
+  end
+  for _, c in ipairs(cands) do if c[2] > best and outside(c[1]) then best = c[2] end end
+  local min = math.max(KILL_FLOOR, best * 0.1)
+  for _, c in ipairs(cands) do
+    if c[2] >= min or (c[2] == 0 and best == 0) then add("c" .. c[1], c[2], c[3], D:NPC(c[1])) end
+  end
+  local sk = skin and skin[item]
+  local sbest = 0
+  for k = 2, #(sk or {}), 2 do if (sk[k] or 0) > sbest then sbest = sk[k] end end
+  local smin = math.min(SKIN_MIN, math.max(KILL_FLOOR, sbest * 0.2))   -- (rare scales: relative to the best)
+  for k = 1, #(sk or {}) - 1, 2 do
+    if (sk[k + 1] or 0) >= smin and type(sk[k]) == "number" then add("c" .. sk[k], sk[k + 1], "skin", D:NPC(sk[k])) end
+  end
+  -- (and clams lying about: Giant Clams under water)
+  if od then
+    for k = 1, #od - 1, 2 do
+      local obj, ch = od[k], od[k + 1] or 0
+      local n = type(obj) == "number" and R.NodeInfo(obj)
+      if n and n.prof == "clam" and db.spw["o" .. obj] then
+        out[#out + 1] = { key = "o" .. obj, w = ch > 0 and ch / 10000 or 0.02, prof = "clam", name = n.name }
+      elseif not n and type(obj) == "number" and ch >= 1500 and db.spw["o" .. obj] then
+        -- (something lying about to pick up - Blood of Heroes, Morrowgrain ...: not a chest)
+        local o = db.obj and db.obj[obj]
+        local nm = o and o[1]
+        local chest = type(nm) ~= "string"
+        for _, w in ipairs(NODE_SKIP) do if nm and nm:find(w, 1, true) then chest = true end end
+        if not chest then out[#out + 1] = { key = "o" .. obj, w = ch / 10000, prof = "pickup", name = nm } end
       end
     end
   end
-  add(db.drop and db.drop[item], KILL_MIN, "kill")
-  add(db.skin and db.skin[item], SKIN_MIN, "skin")
   if #out > 0 then
-    -- (killing is the way when anything drops it; skinning when only skinning gives it)
-    local kill = false
-    for _, s in ipairs(out) do if s.prof == "kill" then kill = true end end
-    out.kind = kill and "kill" or "skin"
+    -- (killing is the way when anything drops it; skinning when only skinning gives it; clams alone = clams)
+    local kinds = {}
+    for _, s in ipairs(out) do kinds[s.prof] = true end
+    out.kind = kinds.kill and "kill" or kinds.skin and "skin" or kinds.clam and "clam" or "pickup"
   end
   return out
 end
@@ -442,15 +520,18 @@ function R.Build(item)
   routeCache[ck] = out
   return out
 end
+-- (a quick yes / no from the everyday data, for the search list - the full data loads when a route is wanted)
+local hasCache = {}
 function R.Has(item)
-  local s = R.Sources(item)
-  return #s > 0
+  local v = hasCache[item]
+  if v == nil then v = #R.Sources(item, true) > 0; hasCache[item] = v end
+  return v
 end
-function R.Forget() wipe(routeCache) end
+function R.Forget() wipe(routeCache); wipe(hasCache) end
 I:On("PLAYER_LEVEL_UP", function() R.Forget() end)
 
 -- the profession a route needs, and whether you have it high enough: ok, "needs Mining 175" / nil
-local PROF = { mining = { 186, "Mining" }, herb = { 182, "Herbalism" }, skin = { 393, "Skinning" } }
+local PROF = { mining = { 186, "Mining" }, herb = { 182, "Herbalism" }, skin = { 393, "Skinning" }, fish = { 356, "Fishing" } }
 function R.Need(route)
   local p = PROF[route.kind]
   if not p then return true end
@@ -464,6 +545,9 @@ function R.KindWord(route, n)
   local k = route.kind
   if k == "mining" then return n == 1 and "vein" or "veins" end
   if k == "herb" then return n == 1 and "herb" or "herbs" end
+  if k == "clam" then return n == 1 and "clam" or "clams" end
+  if k == "fish" then return n == 1 and "fishing pool" or "fishing pools" end
+  if k == "pickup" then return n == 1 and "spot" or "spots" end
   return n == 1 and "creature" or "creatures"
 end
 -- the stop nearest to you (index, distance) on the route's continent
@@ -660,7 +744,9 @@ function R.ShowList(item)
   local s = R.Sources(item)
   win.sub:SetText(s.kind == "mining" and "Mining routes through every vein that gives it." or s.kind == "herb" and
     "Herbalism routes through every herb spot." or s.kind == "skin" and "Skinning: creatures that give it, up to your level + 2." or
-    "Creatures that drop it, up to your level + 2.")
+    s.kind == "clam" and "Clams to open along the shore and under water." or s.kind == "fish" and "Fishing pools to fish from." or
+    s.kind == "pickup" and "Spots where it lies about, to pick up." or
+    "Creatures that drop it (or a clam / container with it inside), up to your level + 2.")
   win:Paint()
   win:Show()
   if I.Menu and I.Menu.Close then I.Menu:Close() end

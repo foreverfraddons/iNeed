@@ -1139,6 +1139,8 @@ function C:Queries()
       end
     end
   end
+  -- (Crafting.lua: your profession cooldowns - searchable, not on the quick list)
+  if I.Craft then list[#list + 1] = I.Craft.CooldownQuery() end
   C.queries = list
   C.byId = {}
   for _, e in ipairs(list) do e.low = e.label:lower(); C.byId[e.id] = e end
@@ -1250,6 +1252,18 @@ local function buildNames()
     local it = not seen[id] and DB.item and DB.item[id]
     if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
   end
+  -- what recipes make (bars, cloth, transmutes ...)
+  for _, id in pairs(DB.smake or {}) do
+    local it = type(id) == "number" and not seen[id] and DB.item and DB.item[id]
+    if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
+  end
+  -- disenchanted / raid / container materials (Crafting.lua)
+  if I.Craft then
+    for id in pairs(I.Craft.ExtraItems()) do
+      local it = not seen[id] and DB.item and DB.item[id]
+      if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
+    end
+  end
   -- and what you gather from veins and herbs (farming routes)
   if I.Routes then
     for id in pairs(I.Routes.Gatherable()) do
@@ -1258,6 +1272,8 @@ local function buildNames()
     end
   end
 end
+-- (the full data came in: the item names again, with every recipe's reagents)
+I:On("IN_FULL_LOADED", function() names, items = nil, nil end)
 -- how well `hay` answers the words; nil = not at all
 local function score(hay, words, whole)
   local s = 0
@@ -1311,7 +1327,9 @@ function C.FromSpec(s)
   elseif s.kind == "item" then return C.BuyQuery(s.id)
   elseif s.kind == "drop" then return C.DropQuery(s.id)
   elseif s.kind == "npc" then return C.NpcQuery(s.id)
-  elseif s.kind == "farm" then return I.Routes and I.Routes.FarmQuery(s.id) end
+  elseif s.kind == "farm" then return I.Routes and I.Routes.FarmQuery(s.id)
+  elseif s.kind == "make" then return I.Craft and I.Craft.MakeQuery(s.id)
+  elseif s.kind == "get" then return I.Craft and I.Craft.GetQuery(s.id) end
 end
 function C.SpecOf(e)
   if not e then return nil end
@@ -1387,11 +1405,19 @@ function C:Search(text, limit)
       local b, d = C.BuyQuery(e.item), C.DropQuery(e.item)
       local f = I.Routes and I.Routes.FarmQuery(e.item)
       -- (gathered: the farming route first; else Buy, then Farm (creatures), then Kill for)
-      local gathered = f and I.Routes.Sources(e.item).kind ~= "kill" and I.Routes.Sources(e.item).kind ~= "skin"
+      local kind = f and I.Routes.Sources(e.item, true).kind
+      local gathered = f and kind ~= "kill" and kind ~= "skin"
+      local mk = I.Craft and I.Craft.MakeQuery(e.item)
       if f and gathered then out[#out + 1] = f end
+      if mk then out[#out + 1] = mk end
       if b then out[#out + 1] = b end
       if f and not gathered then out[#out + 1] = f end
       if d then out[#out + 1] = d end
+      -- (nothing above: how to get it - disenchanting, a raid, inside a container)
+      if not (b or d or f or mk) and I.Craft then
+        local g = I.Craft.GetQuery(e.item)
+        if g then out[#out + 1] = g end
+      end
       e = nil
     elseif e.npc then
       e = C.NpcQuery(e.npc)
