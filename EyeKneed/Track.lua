@@ -46,6 +46,56 @@ end
 local function pin(pt, label) return I.Waypoint:Pin(pt, label) end
 local function unpin() I.Waypoint:Clear() end
 
+-- ------------------------------------------------------------------ EverArrow
+-- With EverArrow installed (and "Use EverArrow's arrow" on) the arrow is EverArrow's: every place EyeKneed
+-- leads you to is handed to it as a target (source "EyeKneed") through its public API, and EverArrow puts
+-- the pin, the arrow, the line on the maps, the marker and the light. EyeKneed keeps planning the way and
+-- its step card, and ticks the steps off itself (stay = true: EverArrow doesn't end it on arrival).
+-- While EyeKneed's step card is up it takes the place of EverArrow's heads up, until it is closed or you
+-- get there. Without EverArrow nothing changes.
+local function EA()
+  if I.db and I.db.handover == false then return nil end
+  local e = rawget(_G, "EverArrow")
+  if type(e) == "table" and type(e.SetTarget) == "function" and type(e.ClearTarget) == "function" then return e end
+end
+TK.EA = EA
+function TK:Handed() return EA() ~= nil end
+local eaHooked
+local function hookEverArrow(e)
+  if eaHooked or not e then return end
+  eaHooked = true
+  if e.RegisterProvider then pcall(e.RegisterProvider, e, "EyeKneed", 60) end    -- (over quests and TomTom; your own pin still wins)
+  if e.RegisterCallback then
+    -- stopped in EverArrow (right-click its arrow / marker): EyeKneed's guide stops too
+    pcall(e.RegisterCallback, e, "STOPPED", function(tg, why)
+      if aim and type(tg) == "table" and tg.source == "EyeKneed" and why == "you" then TK:Stop("you") end
+    end)
+  end
+  -- EyeKneed's step card instead of EverArrow's heads up while it is up (EverArrow's own table, its own
+  -- function left as it is: only hidden again right after it shows)
+  local H = e.HeadsUp
+  if type(H) == "table" and type(H.Sync) == "function" and hooksecurefunc then
+    hooksecurefunc(H, "Sync", function()
+      if TK.CardUp() and H.Hide then pcall(H.Hide, H) end
+    end)
+  end
+end
+-- EyeKneed's step card is up for a place handed to EverArrow
+function TK.CardUp()
+  local e = EA()
+  if not (e and aim and I.Guide and I.Guide.Active and I.Guide:Active()) then return false end
+  local cur = e.GetTarget and e:GetTarget()
+  return cur == nil or cur.source == "EyeKneed"
+end
+local function handTo(e, a)
+  hookEverArrow(e)
+  local ok = pcall(e.SetTarget, e, { source = "EyeKneed", pt = a.pt, title = a.label, key = a.key, npcName = a.npcName,
+    mode = "waypoint", stay = true, quiet = true, icon = a.icon })
+  if TK.CardUp() and e.HeadsUp and e.HeadsUp.Hide then pcall(e.HeadsUp.Hide, e.HeadsUp) end
+  return ok
+end
+I:On("PLAYER_LOGIN", function() I.After(1.5, function() local e = EA(); if e then pcall(hookEverArrow, e) end end) end)
+
 -- ------------------------------------------------------------------ the arrow
 local arrow
 -- the arrow's look: one of five (settings) - Media\\arrow, arrow2 ... arrow5, all pointing up
@@ -130,7 +180,7 @@ local function updateArrow(here)
     if not (aim and I.db.arrow.shown) then return end
     buildArrow()
   end
-  if not aim or not I.db.arrow.shown then arrow:Hide(); return end
+  if not aim or not I.db.arrow.shown or EA() then arrow:Hide(); return end
   arrow:Show()
   arrow.label:SetText(aim.label or "")
   if I.OnTaxi() then
@@ -244,7 +294,7 @@ function TK:RefreshMap()
   -- the way from you to the target
   local here = D:PlayerPos()
   local n = 0
-  if I.db.line and here and here.i == aim.pt.i and not I.OnTaxi() then
+  if I.db.line and here and here.i == aim.pt.i and not I.OnTaxi() and not EA() then
     local px, py = mapXY(here, mapID, true)
     for _, p in ipairs(TK:Path(here) or {}) do
       local x, y = mapXY(p, mapID, true)
@@ -256,7 +306,7 @@ function TK:RefreshMap()
     end
   end
   local x, y = mapXY(aim.pt, mapID)
-  if x then wmPin("aim", canvas, x, y, cw, ch, size, T.c.gold) end
+  if x and not EA() then wmPin("aim", canvas, x, y, cw, ch, size, T.c.gold) end
   if goal and goal ~= aim.pt then
     local gx, gy = mapXY(goal, mapID)
     if gx then wmPin("goal", canvas, gx, gy, cw, ch, size * 0.8, T.c.teal) end
@@ -303,7 +353,7 @@ local function updateMinimap(here)
   if not Minimap then return end
   for _, l in ipairs(mm.lines) do l.bg:Hide(); l.fg:Hide() end
   if mm.dot then mm.dot:Hide() end
-  if not (aim and here and here.i == aim.pt.i and I.db.line) or I.OnTaxi() or not Minimap:IsVisible() then return end
+  if not (aim and here and here.i == aim.pt.i and I.db.line) or I.OnTaxi() or not Minimap:IsVisible() or EA() then return end
   if not mm.frame then
     mm.frame = CreateFrame("Frame", nil, Minimap)
     mm.frame:SetAllPoints(Minimap)
@@ -448,7 +498,7 @@ local function lightUnit(unit)
 end
 local function relight()
   for plate, l in pairs(lights) do l:Hide() end
-  if not (aim and C_NamePlate and C_NamePlate.GetNamePlates) then return end
+  if not (aim and C_NamePlate and C_NamePlate.GetNamePlates) or EA() then return end
   for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
     local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
     if unit then lightUnit(unit) end
@@ -558,7 +608,7 @@ local function sparkSpot(here)
 end
 local function updateSpark(here)
   local on, d, dy
-  if I.db.glow and not I.OnTaxi() then on, d, dy = sparkSpot(here) end
+  if I.db.glow and not I.OnTaxi() and not EA() then on, d, dy = sparkSpot(here) end
   local cx, cy
   if on then
     local ok, x, y = pcall(on.GetCenter, on)
@@ -610,7 +660,7 @@ driver:SetScript("OnUpdate", function(_, el)
   if not here or here.i ~= aim.pt.i then return end
   local d = D.Dist(here, aim.pt)
   -- close: friendly name plates on so the target's can be lit
-  if aim.key and aim.key:sub(1, 1) == "c" and I.db.glow and I.db.plates then
+  if aim.key and aim.key:sub(1, 1) == "c" and I.db.glow and I.db.plates and not EA() then
     if d < 45 and not wantPlates then setPlates(true); I.After(0.5, relight)
     elseif d > 70 and wantPlates then setPlates(false) end
   end
@@ -636,7 +686,8 @@ function TK:Aim(a, tripEnd)
   pathList, litOnce = nil, nil
   if a then
     hookMap()
-    pin(a.pt, a.label)
+    local e = EA()
+    if e then handTo(e, a) else pin(a.pt, a.label) end
   end
   if wantPlates then setPlates(false) end
   relight()
@@ -650,6 +701,8 @@ function TK:Stop(why)
   aim, goal = nil, nil
   if I.Nav then I.Nav.precise = nil end
   TK.onReach = nil
+  local e = EA() or rawget(_G, "EverArrow")
+  if type(e) == "table" and type(e.ClearTarget) == "function" then pcall(e.ClearTarget, e, "EyeKneed") end
   unpin()
   setPlates(false)
   relight()
@@ -658,6 +711,8 @@ function TK:Stop(why)
   TK:RefreshMap()
   I:Fire("IN_STOPPED", why)
 end
+-- the arrow frame, built when it isn't there yet (EllesmereUI's Unlock Mode asks for it)
+function TK.Frame() if not arrow then buildArrow() end; return arrow end
 function TK:ArrowScale(s)
   I.db.arrow.scale = s
   if arrow then arrow:SetScale(s) end

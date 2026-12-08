@@ -287,6 +287,7 @@ local STEPS = {
   { title = "Make it yours", before = openList, target = function() return menuParts().menu end, page = "look",
     body = "Pick a look - it changes on the list right away. Later on these live in layout mode: click the list's box." },
   { title = "The arrow", before = openList, target = function() return menuParts().menu end, page = "arrow",
+    skip = function() return I.Track.Handed and I.Track:Handed() end,      -- (EverArrow's arrow: set up there)
     body = "The arrow points the way while you're guided. Pick how it looks here. Where it sits, its size and the line on the maps are in layout mode - click the arrow's box." },
   { title = "Put things where you want them", before = openList, target = function() return menuParts().menu end,
     body = "Layout mode shows the button, the list, the arrow and the step card in boxes. Drag a box to move it, resize it from its corner, and click it for that thing's own settings - size, look, what goes with it.\n\nThe gear at the bottom of the list: Edit layout and look.",
@@ -314,6 +315,7 @@ end
 function IN:Go(n)
   if n < 1 then return end
   if n > #STEPS then IN:Stop(true) return end
+  if STEPS[n].skip and STEPS[n].skip() then return IN:Go(n + ((idx and n < idx) and -1 or 1)) end
   if not shade then buildShade() end
   if not card then buildCard() end
   idx = n

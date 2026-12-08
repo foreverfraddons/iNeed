@@ -5,7 +5,7 @@
 ## Version: 1.6.12
 ## SavedVariables: EyeKneedDB, EyeKneedCollect
 ## SavedVariablesPerCharacter: EyeKneedChar
-## OptionalDeps: ForeverDB, CommandCenter, Questicus
+## OptionalDeps: ForeverDB, CommandCenter, Questicus, EllesmereUI
 ## X-Curse-Project-ID: 1857650
 ## IconTexture: Interface\AddOns\EyeKneed\Media\icon
 ## X-Requires: ForeverDB (loaded on demand)
@@ -27,5 +27,6 @@ Guide.lua
 Menu.lua
 Teach.lua
 Layout.lua
+Ellesmere.lua
 Intro.lua
 Host.lua

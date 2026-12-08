@@ -38,7 +38,9 @@ local ELEMS = {
   { key = "arrow", label = "Arrow", w = 56, h = 56, point = "TOP", x = 0, y = -250, min = 0.6, max = 2.5,
     get = function() return I.db.arrow.at end, set = function(v) I.db.arrow.at = v end,
     scale = function() return I.db.arrow.scale or 1 end, setScale = function(s) I.db.arrow.scale = s end,
-    frame = function() return _G.EyeKneedArrow end, preview = true },
+    frame = function() return _G.EyeKneedArrow end, preview = true,
+    -- (with EverArrow the arrow is EverArrow's: moved and styled in EverArrow's own layout mode)
+    hidden = function() return I.Track.Handed and I.Track:Handed() end },
   { key = "guide", label = "Step card", w = 310, h = 84, point = "TOP", x = 0, y = -150, min = 0.6, max = 1.8,
     get = function() return I.db.guide.at end, set = function(v) I.db.guide.at = v end,
     scale = function() return I.db.guide.scale or 1 end, setScale = function(s) I.db.guide.scale = s end,
@@ -466,7 +468,7 @@ function L:Enter()
   for _, e in ipairs(ELEMS) do
     local m = movers[e.key] or makeMover(e)
     m:SetAlpha(0)
-    m:Show()
+    m:SetShown(not (e.hidden and e.hidden()))
   end
   for _, e in ipairs(ELEMS) do placeMover(movers[e.key]) end
   drawGrid()
@@ -476,11 +478,23 @@ function L:Enter()
     -- the real button, list, arrow and step card under their boxes (the arrow and card with an example)
     L.previewing = true
     if I.Menu and I.Menu.Open then pcall(I.Menu.Open, I.Menu) end
-    if I.Track.Preview then pcall(I.Track.Preview, I.Track, true) end
-    if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, true) end
+    L.PreviewAll(true)
     for _, e in ipairs(ELEMS) do attach(e) end
   end)
 end
+-- the examples on the arrow and the step card (and the list open) - here and in EllesmereUI's Unlock Mode
+function L.PreviewAll(on)
+  if on then
+    if I.Menu and I.Menu.Open and not I.Menu:IsOpen() then pcall(I.Menu.Open, I.Menu) end
+    if I.Track.Preview and not (I.Track.Handed and I.Track:Handed()) then pcall(I.Track.Preview, I.Track, true) end
+    if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, true) end
+  else
+    if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, false) end
+    if I.Track.Preview then pcall(I.Track.Preview, I.Track, false) end
+    if I.Menu then I.Menu:Close() end
+  end
+end
+function L.Apply(e) applyTo(e) end
 -- the box whose settings are open gets a gold edge
 function L:Select(key)
   for k, m in pairs(movers) do

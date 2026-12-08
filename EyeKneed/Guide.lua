@@ -333,6 +333,9 @@ I:On("IN_TAXI_LEARNED", function()
   for _, s in ipairs(cur.route.steps) do if s.type == "fly" then hadFly = true end end
   if not hadFly then G:Replan(true) end
 end)
+-- the step card frame, built when it isn't there yet (EllesmereUI's Unlock Mode asks for it)
+function G.Frame() if not card then build() end; return card end
+
 -- ------------------------------------------------------------------ layout mode
 -- the real step card, shown with an example step while you move and style it (Layout.lua)
 function G:Preview(on)

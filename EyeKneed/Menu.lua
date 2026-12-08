@@ -929,6 +929,9 @@ end
 BUILD.arrow = function()
   local f = window("EyeKneedArrowOptions", "Arrow", 300, "FULLSCREEN_DIALOG")
   local form = newForm(f, 300)
+  if rawget(_G, "EverArrow") then
+    form.note("While EverArrow has the arrow (the gear: Use EverArrow's arrow), shape, size and spot are set in EverArrow's layout mode.", 3)
+  end
   form.head("Shape")
   f.styles = {}
   for i = 1, #TK.ARROWS do
@@ -1047,6 +1050,18 @@ local function buildSettings()
   form.button("Edit layout and look", function() f:Hide(); if I.Layout then I.Layout:Enter() end end)
   form.y = form.y - 4
   form.head("While you're led")
+  form.dropdown("Use EverArrow's arrow", ONOFF, function() return I.db.handover ~= false end, function(id)
+    local was = TK.Handed and TK:Handed()
+    I.db.handover = id
+    -- (something being led right now: hand it over / take it back at once)
+    local cur = TK:Current()
+    if cur and was ~= TK:Handed() then
+      local e = rawget(_G, "EverArrow")
+      if was and e and e.ClearTarget then pcall(e.ClearTarget, e, "EyeKneed") end
+      TK:Aim(cur)
+    end
+  end)
+  form.note(rawget(_G, "EverArrow") and "EverArrow then draws the arrow, pin and line; EyeKneed's step card stays." or "Only when EverArrow is installed.", 2)
   form.dropdown("Light the target up", ONOFF, function() return I.db.glow ~= false end, function(id) I.db.glow = id end)
   form.dropdown("Name plates for the light", ONOFF, function() return I.db.plates ~= false end, function(id) I.db.plates = id end)
   form.dropdown("Learn paths and flight times", ONOFF, function() return I.db.collect ~= false end, function(id) I.db.collect = id end)
