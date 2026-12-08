@@ -334,7 +334,13 @@ I:On("IN_TAXI_LEARNED", function()
   if not hadFly then G:Replan(true) end
 end)
 -- the step card frame, built when it isn't there yet (EllesmereUI's Unlock Mode asks for it)
-function G.Frame() if not card then build() end; return card end
+function G.Frame()
+  if not card then
+    build()
+    if not (cur or G.preview) then card:Hide() end      -- (built hidden unless a guide or example needs it)
+  end
+  return card
+end
 
 -- ------------------------------------------------------------------ layout mode
 -- the real step card, shown with an example step while you move and style it (Layout.lua)

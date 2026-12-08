@@ -492,6 +492,9 @@ function L.PreviewAll(on)
     if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, false) end
     if I.Track.Preview then pcall(I.Track.Preview, I.Track, false) end
     if I.Menu then I.Menu:Close() end
+    -- (the arrow handed to EverArrow, or nothing led: EyeKneed's own stays hidden)
+    local ar = _G.EyeKneedArrow
+    if ar and ((I.Track.Handed and I.Track:Handed()) or not I.Track:Current()) then ar:Hide() end
   end
 end
 function L.Apply(e) applyTo(e) end

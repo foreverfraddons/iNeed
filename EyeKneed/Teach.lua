@@ -393,6 +393,18 @@ local function itemTip(tt, e)
     tt:AddLine(("Limited: he has %d at a time%s."):format(e.limit, e.back and (", one more every " .. clock(e.back)) or ""), 1, 0.82, 0.6, true)
   end
   for _, l in ipairs(e.reqs or {}) do tt:AddLine(l, 1, 0.38, 0.32, true) end
+  if e.repPriced then tt:AddLine("Your price at your standing with his faction.", 0.72, 0.62, 0.5, true) end
+  if e.rep then
+    local R = e.rep
+    local need = I.Catalog.STANDING[R.need + 1] or "?"
+    if R.mine and R.mine >= R.need then
+      tt:AddLine(("Needs %s with %s - you have it."):format(need, R.name), 0.4, 0.9, 0.4, true)
+    else
+      tt:AddLine(("Needs %s with %s%s."):format(need, R.name,
+        R.mine and (" - you're " .. (I.Catalog.STANDING[R.mine + 1] or "below that")) or ""), 1, 0.38, 0.32, true)
+    end
+    tt:AddLine("Reputation reference: Kovarel, kovarel.com", 0.5, 0.5, 0.5, true)
+  end
 end
 function TE:ShowStock(c)
   if not (c and c.id) then return end
@@ -410,8 +422,22 @@ function TE:ShowStock(c)
       limit = (l and l[1]) or v.n, back = l and l[2], reqs = v.r, sort = name:lower() }
     local p, st, list = I.Catalog.Price(c.id, item)
     e.price, e.stack, e.listPrice = p, st or e.stack, list
+    -- your price at your standing with his faction (a reputation vendor)
+    local rp = I.Catalog.RepPrice(c.id, item)
+    if rp then e.price, e.listPrice, e.repPriced = rp, nil, true end
+    -- a reward that needs a standing (quartermasters): said, and dimmed while you don't have it
+    local fac, need = I.Catalog.RepNeed(item)
+    if fac and need then
+      local mine = I.Catalog.MyStanding(fac)
+      e.rep = { fac = fac, need = need, mine = mine, name = I.Catalog.FactionName(fac) }
+      if not (mine and mine >= need) then e.dim = true end
+    end
     e.right = e.price and (I.Money(e.price) .. ((e.stack and e.stack > 1) and (" |cff" .. T.HEX.dim .. "x" .. e.stack .. "|r") or "")) or "|cff" .. T.HEX.dim .. "?|r"
     if v.u == false then e.dim = true end
+    if e.rep then
+      local ok = e.rep.mine and e.rep.mine >= e.rep.need
+      e.label = e.label .. (" |cff%s(%s)|r"):format(ok and T.HEX.good or T.HEX.bad, I.Catalog.STANDING[e.rep.need + 1] or "?")
+    end
     local t = e.limit and limited or ok
     t[#t + 1] = e
   end

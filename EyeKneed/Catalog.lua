@@ -164,6 +164,79 @@ function C.Price(npc, item)
   local ip = full and full[item]
   if ip and ip[1] and ip[1] > 0 then return ip[1], nil, true end
 end
+-- ------------------------------------------------------------------ reputation (ForeverDB repitem / rprice / nrep,
+-- Kovarel's reputation reference filling the gaps - reputation reference: Kovarel, kovarel.com)
+C.STANDING = { [1] = "Hated", [2] = "Hostile", [3] = "Unfriendly", [4] = "Neutral", [5] = "Friendly",
+  [6] = "Honored", [7] = "Revered", [8] = "Exalted" }
+-- (ForeverDB counts standings 4 Friendly .. 7 Exalted; the game counts 5 Friendly .. 8 Exalted)
+local repNeed
+-- the faction and ForeverDB standing (4 Friendly .. 7 Exalted) an item needs, or nil
+function C.RepNeed(item)
+  if not repNeed then
+    repNeed = {}
+    local function fill(t)
+      for fac, byStanding in pairs(t or {}) do
+        for st, items in pairs(byStanding) do
+          for _, it in ipairs(items) do
+            local list = repNeed[it]
+            if not list then list = {}; repNeed[it] = list end
+            local dup
+            for _, x in ipairs(list) do if x[1] == fac then dup = true end end
+            if not dup then list[#list + 1] = { fac, tonumber(st) } end
+          end
+        end
+      end
+    end
+    fill(D.db.repitem)
+    fill(_G.ForeverDBFull and _G.ForeverDBFull.kovrep)
+  end
+  local list = repNeed[item]
+  if not list then return end
+  -- (the same reward is often listed for each side's own faction - Darkspear Raiders and its Alliance
+  -- twin: yours first, by ForeverDB rfaci's side, then one you already have standing with)
+  local side = I.player.faction == "H" and "h" or "a"
+  local best
+  for _, x in ipairs(list) do
+    local fi = D.db.rfaci and D.db.rfaci[x[1]]
+    local s = type(fi) == "table" and fi[1]
+    if s == side then best = best or x end
+  end
+  if not best then for _, x in ipairs(list) do if C.MyStanding(x[1]) then best = x break end end end
+  best = best or list[1]
+  return best[1], best[2]
+end
+function C.FactionName(fac)
+  local n = D.db.rfac and D.db.rfac[fac]
+  if n then return n end
+  if C_Reputation and C_Reputation.GetFactionDataByID then
+    local ok, d = pcall(C_Reputation.GetFactionDataByID, fac)
+    if ok and type(d) == "table" and type(d.name) == "string" and not I.Secret(d.name) then return d.name end
+  end
+  return "faction " .. tostring(fac)
+end
+-- your standing with a faction in ForeverDB's numbers (1 Unfriendly-or-worse .. 7 Exalted; 3 = Neutral), nil = unknown
+function C.MyStanding(fac)
+  local reaction
+  if C_Reputation and C_Reputation.GetFactionDataByID then
+    local ok, d = pcall(C_Reputation.GetFactionDataByID, fac)
+    if ok and type(d) == "table" and type(d.reaction) == "number" and not I.Secret(d.reaction) then reaction = d.reaction end
+  end
+  if not reaction and GetFactionInfoByID then
+    local ok, _, _, st = pcall(GetFactionInfoByID, fac)
+    if ok and type(st) == "number" and not I.Secret(st) then reaction = st end
+  end
+  if reaction then return reaction - 1 end
+end
+-- what you'd pay for a reputation vendor's item at your standing (rprice: base, Friendly .. Exalted)
+function C.RepPrice(npc, item)
+  local fac = D.db.nrep and D.db.nrep[npc]
+  local rp = D.db.rprice and D.db.rprice[item]
+  if not (fac and rp) then return nil end
+  local st = C.MyStanding(fac)
+  if not st then return nil end
+  return rp[math.max(1, math.min(5, st - 2))], fac
+end
+
 -- is this NPC one of a service's ("repair", "food", "inn", "stable", "class", "bank", "auction")?
 function C.Is(service, npc) C:Build(); return byService[service] ~= nil and byService[service][npc] ~= nil end
 -- an item's class, sub class and slot: ForeverDB's item row, else the game's own item table
@@ -624,9 +697,10 @@ local function findFocus(kind)
   end
 end
 
--- lockpicking practice (rogues): the boxes you can pick again and again. ForeverDB has their spots but
--- not what a lock needs (`oskill` is empty), so the skill each one needs is the classic one, by object
--- id; a lock gives skill-ups for about 100 points above that. The notes are the user's guide (2026-12-06).
+-- lockpicking practice (rogues): the boxes you can pick again and again. What a lock needs comes from
+-- ForeverDB's `lockpicking` (WoW Forever's own locks, since ForeverDB .108); the classic numbers below are
+-- only used when it doesn't have the box. A lock gives skill-ups for about 100 points above that.
+-- The notes are the user's guide (2026-12-06).
 local LOCKBOX = {
   [178244] = 1, [178245] = 1, [178246] = 1,                    -- Practice Lockbox (Alther's Mill, Redridge)
   [123330] = 1, [123331] = 1, [123332] = 1, [123333] = 1,      -- Buccaneer's Strongbox (the ship south of Ratchet)
@@ -661,14 +735,18 @@ function C.LockpickLines()
   local out = {}
   if skill then out[#out + 1] = ("Lockpicking: %d%s."):format(skill, max and (" / " .. max) or "") end
   out[#out + 1] = "Boxes that still give you skill-ups come first, the nearest on top; then the ones you can't pick yet; then the ones too easy to teach you anything."
-  out[#out + 1] = "|cffb79f80What a lock needs is the classic number - WoW Forever's own isn't in ForeverDB yet.|r"
+  if not (D.db.lockpicking or D.db.oskill) then
+    out[#out + 1] = "|cffb79f80What a lock needs is the classic number - this ForeverDB doesn't have WoW Forever's own yet.|r"
+  end
   return out
 end
 local lockSpots
 local function findLockpick(here)
   if not lockSpots then
     lockSpots = {}
-    for obj, need in pairs(LOCKBOX) do
+    local forever = D.db.lockpicking or D.db.oskill or {}
+    for obj, classic in pairs(LOCKBOX) do
+      local need = tonumber(forever[obj]) or classic
       local ob = D.db.obj and D.db.obj[obj]
       local name = (type(ob) == "table" and ob[1]) or (type(ob) == "string" and ob) or "Lockbox"
       for _, p in ipairs(D:Points("o" .. obj)) do

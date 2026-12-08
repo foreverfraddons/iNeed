@@ -122,12 +122,18 @@ function D:Points(key)
   local w = D:World()
   local spw = DB.spw and DB.spw[key]
   if spw then
+    -- (ForeverDB lists up to 5,000 spots of a common thing since .110: take every n-th one, so the
+    -- spots kept still cover every place it stands instead of the first 40 of one zone)
+    local total = 0
+    for _, g in ipairs(spw) do if w[g[1]] then total = total + math.floor((#g - 1) / 2) end end
+    local step = math.max(1, math.ceil(total / MAX_POINTS))
+    local k = 0
     for _, g in ipairs(spw) do
       local inst = g[1]
       if w[inst] then
         for j = 2, #g - 1, 2 do
-          if #c >= MAX_POINTS then break end
-          c[#c + 1] = { i = inst, x = g[j], y = g[j + 1] }
+          k = k + 1
+          if (k - 1) % step == 0 and #c < MAX_POINTS then c[#c + 1] = { i = inst, x = g[j], y = g[j + 1] } end
         end
       end
     end

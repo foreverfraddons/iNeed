@@ -74,10 +74,25 @@ local function hookEverArrow(e)
   -- EyeKneed's step card instead of EverArrow's heads up while it is up (EverArrow's own table, its own
   -- function left as it is: only hidden again right after it shows)
   local H = e.HeadsUp
-  if type(H) == "table" and type(H.Sync) == "function" and hooksecurefunc then
+  if type(H) == "table" and type(H.Suppress) == "function" then
+    -- (EverArrow 0.6.3+: its own switch for this - set in TK.SyncHeadsUp)
+  elseif type(H) == "table" and type(H.Sync) == "function" and hooksecurefunc then
     hooksecurefunc(H, "Sync", function()
       if TK.CardUp() and H.Hide then pcall(H.Hide, H) end
     end)
+  end
+end
+-- EverArrow's heads up off while EyeKneed's step card is up, back when it closes / you arrive
+-- (EverArrow 0.6.3+ HeadsUp:Suppress; older EverArrows: the Sync hook above)
+local suppressed
+function TK.SyncHeadsUp()
+  local e = rawget(_G, "EverArrow")
+  local H = type(e) == "table" and e.HeadsUp
+  if not (type(H) == "table" and type(H.Suppress) == "function") then return end
+  local want = TK.CardUp() and true or false
+  if want ~= (suppressed or false) then
+    suppressed = want
+    pcall(H.Suppress, H, "EyeKneed", want)
   end
 end
 -- EyeKneed's step card is up for a place handed to EverArrow
@@ -91,7 +106,8 @@ local function handTo(e, a)
   hookEverArrow(e)
   local ok = pcall(e.SetTarget, e, { source = "EyeKneed", pt = a.pt, title = a.label, key = a.key, npcName = a.npcName,
     mode = "waypoint", stay = true, quiet = true, icon = a.icon })
-  if TK.CardUp() and e.HeadsUp and e.HeadsUp.Hide then pcall(e.HeadsUp.Hide, e.HeadsUp) end
+  TK.SyncHeadsUp()
+  if TK.CardUp() and e.HeadsUp and e.HeadsUp.Hide and not e.HeadsUp.Suppress then pcall(e.HeadsUp.Hide, e.HeadsUp) end
   return ok
 end
 I:On("PLAYER_LOGIN", function() I.After(1.5, function() local e = EA(); if e then pcall(hookEverArrow, e) end end) end)
@@ -704,6 +720,7 @@ function TK:Stop(why)
   local e = EA() or rawget(_G, "EverArrow")
   if type(e) == "table" and type(e.ClearTarget) == "function" then pcall(e.ClearTarget, e, "EyeKneed") end
   unpin()
+  TK.SyncHeadsUp()
   setPlates(false)
   relight()
   if arrow then arrow:Hide() end
@@ -712,7 +729,15 @@ function TK:Stop(why)
   I:Fire("IN_STOPPED", why)
 end
 -- the arrow frame, built when it isn't there yet (EllesmereUI's Unlock Mode asks for it)
-function TK.Frame() if not arrow then buildArrow() end; return arrow end
+-- (built hidden unless something uses it: EllesmereUI asks for it even while EverArrow has the arrow,
+-- and a shown, unused arrow would stand mid-screen - white, no text - the EverArrow chat's r23 report)
+function TK.Frame()
+  if not arrow then
+    buildArrow()
+    if not (aim and I.db.arrow.shown and not EA()) and not TK.preview then arrow:Hide() end
+  end
+  return arrow
+end
 function TK:ArrowScale(s)
   I.db.arrow.scale = s
   if arrow then arrow:SetScale(s) end
