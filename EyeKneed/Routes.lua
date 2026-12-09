@@ -579,12 +579,31 @@ local function areas(inst, pts)
   local parent = {}
   for i = 1, #stops do parent[i] = i end
   local function find(i) while parent[i] ~= i do parent[i] = parent[parent[i]]; i = parent[i] end return i end
+  -- (first every pair with a clear line between them; then, nearest first, a way round for pairs still apart -
+  -- a rock or a short cliff in the way: linked when the way round isn't much longer)
+  local later = {}
   for i = 1, #stops do
     for j = i + 1, #stops do
       local a, b = stops[i], stops[j]
-      if math.abs(a.x - b.x) <= LINK and math.abs(a.y - b.y) <= LINK and dist(a, b) <= LINK and find(i) ~= find(j) then
-        local _, blocked = leg(inst, a, b)
-        if not blocked then parent[find(i)] = find(j) end
+      if math.abs(a.x - b.x) <= LINK and math.abs(a.y - b.y) <= LINK and find(i) ~= find(j) then
+        local d = dist(a, b)
+        if d <= LINK then
+          local _, blocked = leg(inst, a, b)
+          if not blocked then parent[find(i)] = find(j) else later[#later + 1] = { i, j, d } end
+        end
+      end
+    end
+  end
+  if #later > 0 and I.Nav and I.Nav.TerrainPath then
+    table.sort(later, function(x, y) return x[3] < y[3] end)
+    local tried = {}
+    for _, p in ipairs(later) do
+      local fi, fj = find(p[1]), find(p[2])
+      local pk = fi < fj and (fi .. ":" .. fj) or (fj .. ":" .. fi)
+      if fi ~= fj and (tried[pk] or 0) < 3 then
+        tried[pk] = (tried[pk] or 0) + 1
+        local a, b = stops[p[1]], stops[p[2]]
+        if I.Nav.TerrainPath(inst, a.x, a.y, b.x, b.y, math.max(p[3] * 1.6, p[3] + 120)) then parent[fi] = fj end
       end
     end
   end
@@ -631,6 +650,73 @@ local function gatherLoop(inst, pts)
     walk = walk + cost(tour[i], tour[i % #tour + 1])
   end
   return tour, kept, len, walk
+end
+-- the ways round, put in once a route is wanted (started, shown on the map) - not for every route in the list
+function R.Finish(route)
+  if not route or route.round then return route end
+  route.round = true
+  if #route.stops > 2 then
+    local stops, len = R.WayRound(route.inst, route.stops)
+    route.stops, route.len = stops, len
+  end
+  return route
+end
+-- the loop with the ways round cliffs and lakes put in: a leg whose straight line is blocked gets the turns of a
+-- walkable way (Nav.TerrainPath) as extra stops marked `via` - the arrow leads round, nothing to gather there
+local function wayRound(inst, a, b)
+  local d = dist(a, b)
+  local _, blocked = leg(inst, a, b)
+  if not blocked or not (I.Nav and I.Nav.TerrainPath) then return nil, nil, true end
+  local pts, plen = I.Nav.TerrainPath(inst, a.x, a.y, b.x, b.y, math.max(d * 3, d + 400))
+  if not pts then pts, plen = I.Nav.TerrainPath(inst, a.x, a.y, b.x, b.y, math.max(d * 6, d + 800), true) end
+  return pts, plen, pts ~= nil
+end
+function R.WayRound(inst, tour, cost)
+  -- (a stop with no walkable way in from either side - a vein up on a ledge - is left out)
+  local ways = {}
+  local function way(a, b)
+    local k = tostring(a) .. tostring(b)
+    if ways[k] == nil then local p, l, ok = wayRound(inst, a, b); ways[k] = { p, l, ok } end
+    return ways[k][1], ways[k][2], ways[k][3]
+  end
+  if #tour > 3 then
+    local i = 1
+    while i <= #tour and #tour > 3 do
+      local p, s, n = tour[(i - 2) % #tour + 1], tour[i], tour[i % #tour + 1]
+      local _, _, okIn = way(p, s)
+      local _, _, okOut = way(s, n)
+      if not okIn and not okOut then table.remove(tour, i) else i = i + 1 end
+    end
+    -- then, a leg still with no way: the end standing on the cliff goes (a pair tucked in a ledge), a few times
+    for _ = 1, 8 do
+      local cut
+      for k = 1, #tour do
+        local a, b = tour[k], tour[k % #tour + 1]
+        local _, _, ok = way(a, b)
+        if not ok then
+          local sa = I.Nav.TerrainAt(inst, a.x, a.y) == 1
+          cut = (sa and not (I.Nav.TerrainAt(inst, b.x, b.y) == 1)) and k or (k % #tour + 1)
+          break
+        end
+      end
+      if not cut or #tour <= 3 then break end
+      table.remove(tour, cut)
+    end
+  end
+  local out, len, walk = {}, 0, 0
+  for i = 1, #tour do
+    local a, b = tour[i], tour[i % #tour + 1]
+    out[#out + 1] = a
+    local d = dist(a, b)
+    local pts, plen = way(a, b)
+    if pts and #pts > 2 then
+      for m = 2, #pts - 1 do out[#out + 1] = { x = pts[m][1], y = pts[m][2], n = 0, w = 0, via = true } end
+      len, walk = len + plen, walk + plen
+    else
+      len, walk = len + d, walk + (cost and cost(a, b) or d)
+    end
+  end
+  return out, len, walk
 end
 
 -- ------------------------------------------------------------------ every route for an item
@@ -694,6 +780,7 @@ function R.Build(item, extra)
         if #stops >= 2 then
           stops = R.Tour(stops)
           local len = #stops > 2 and loopLen(stops) or (#stops == 2 and 2 * dist(stops[1], stops[2]) or 0)
+
           local w, cs, lo, hi, elite, sx, sy = 0, {}, nil, nil, false, 0, 0
           for _, p in ipairs(members) do
             local src = p[3]
@@ -880,10 +967,17 @@ function R.Pt(route, k)
   return s and { i = route.inst, x = s.x, y = s.y }
 end
 function R.LapTime(route) return route.len / LOOP_SPEED end
+function R.RealStops(route)
+  local n = 0
+  for _, st in ipairs(route.stops) do if not st.via then n = n + 1 end end
+  return n
+end
 function R.Describe(route)
-  local bits = route.camp and { "a camp about " .. I.Yards(math.max(route.span, 40)) .. " across", #route.stops .. " stops",
+  local real = 0
+  for _, st in ipairs(route.stops) do if not st.via then real = real + 1 end end
+  local bits = route.camp and { "a camp about " .. I.Yards(math.max(route.span, 40)) .. " across", real .. " stops",
     I.Yards(route.len) .. " loop" } or
-    { #route.stops .. " stops", I.Yards(route.len) .. " loop", "about " .. I.Time(R.LapTime(route)) .. " a lap on foot" }
+    { real .. " stops", I.Yards(route.len) .. " loop", "about " .. I.Time(R.LapTime(route)) .. " a lap on foot" }
   local t = { table.concat(bits, " - ") }
   local w = route.spots .. " " .. R.KindWord(route, route.spots)
   if route.lo then
@@ -903,12 +997,12 @@ local function candOf(route, here)
   local ok, why = R.Need(route)
   local c = { key = "route:" .. route.id, name = route.zone .. " route", sub = route.zone, pt = pt, dist = d, far = d == nil,
     sure = true, tags = {}, lines = R.Describe(route), route = route, entry = k }
-  c.tags[#c.tags + 1] = #route.stops .. " stops"
+  c.tags[#c.tags + 1] = R.RealStops(route) .. " stops"
   c.tags[#c.tags + 1] = route.camp and (I.Yards(math.max(route.span, 40)) .. " across") or (I.Yards(route.len) .. " loop")
   if route.rec then c.tags[#c.tags + 1] = "guides' pick" end
   if not ok then c.tags[#c.tags + 1] = why; c.cant = true end
   c.note = (route.rec and "|TInterface\\COMMON\\FavoritesIcon:12|t " or "") .. (route.camp and
-    (route.spots .. " creatures in " .. I.Yards(math.max(route.span, 40))) or (#route.stops .. " stops, " .. I.Yards(route.len) .. " loop"))
+    (route.spots .. " creatures in " .. I.Yards(math.max(route.span, 40))) or (R.RealStops(route) .. " stops, " .. I.Yards(route.len) .. " loop"))
   return c
 end
 R.CandOf = candOf
@@ -1151,7 +1245,8 @@ function drawMapNow()
         wm.dots[nd] = d
       end
       local cur = i == here
-      d:SetSize(cur and size * 1.6 or size, cur and size * 1.6 or size)
+      local sz = route.stops[i].via and size * 0.5 or size
+      d:SetSize(cur and size * 1.6 or sz, cur and size * 1.6 or sz)
       if cur then d:SetVertexColor(0.31, 0.82, 0.77) else d:SetVertexColor(1, 0.85, 0.3) end
       d:ClearAllPoints()
       d:SetPoint("CENTER", canvas, "TOPLEFT", p[1] * cw, -p[2] * ch)
@@ -1173,6 +1268,7 @@ end
 I:On("PLAYER_LOGIN", function() R.HookMap() end)
 I:On("ADDON_LOADED", function(name) if name == "Blizzard_WorldMap" then R.HookMap() end end)
 function R.ShowOnMap(route)
+  R.Finish(route)
   shownRoute = route
   R.HookMap()
   local ui = route.ui

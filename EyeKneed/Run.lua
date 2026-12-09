@@ -483,7 +483,8 @@ local function aimStop()
   if not r then return end
   local pt = R.Pt(r.route, r.idx)
   busy = true
-  TK:Aim({ pt = pt, label = ("%s %d/%d"):format(r.route.zone, r.idx, #r.route.stops),
+  local st = r.route.stops[r.idx]
+  TK:Aim({ pt = pt, label = st.via and (r.route.zone .. " - the way round") or ("%s %d/%d"):format(r.route.zone, r.idx, #r.route.stops),
     sub = itemName(r.route.item) .. " route", key = "route:" .. r.route.id, radius = STOP_R, final = false })
   busy = false
   TK.onReach = function() U.Next() end
@@ -545,6 +546,7 @@ I:On("IN_STOPPED", function(why)
 end)
 
 function U.Start(route, goalItem, n)
+  if R.Finish then R.Finish(route) end
   if run then U.Finish("replaced", true) end
   run = { route = route, phase = "travel", goalItem = goalItem or route.item, goal = goalItem and n or nil,
     items = {}, junk = {}, money = 0, nodes = 0, kills = 0, seen = {}, lap = 0, visited = 0, idx = 1, first = 1 }

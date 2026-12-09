@@ -32,6 +32,68 @@ local built = {}                -- [instance] = true / [ "m" .. uiMap ] = true
 local function cellOf(x, y) return math.floor(x / CELL), math.floor(y / CELL) end
 local function keyOf(cx, cy) return (cx + OFF) * 1000000 + (cy + OFF) end
 
+-- ForeverDB `tgrid` (since 2026-12-09): the client's own terrain on a 16.7 yd grid - 1 = steep (over 50 degrees:
+-- cliffs, mountain sides), 2 = deep water. Where it exists it says for certain what the walk map only guesses.
+local STEEP_COST = 8            -- a path cell that's mostly steep ground costs this much more
+local WATER_COST = 3            -- ... deep water (you'd swim)
+local terrRows = {}             -- [instance] = { [row] = { starts = {...}, types = {...} } }
+local function terrain(inst)
+  local t = D.db and D.db.tgrid
+  t = t and t[inst]
+  return type(t) == "table" and t.t and t or nil
+end
+-- what the ground is at a world spot: 0 walkable / unknown, 1 steep, 2 deep water
+function N.TerrainAt(inst, x, y)
+  local t = terrain(inst)
+  if not t then return 0 end
+  local row = math.floor((t.o - x) / t.c)
+  local col = math.floor((t.o - y) / t.c)
+  local rows = terrRows[inst]
+  if not rows then rows = {}; terrRows[inst] = rows end
+  local r = rows[row]
+  if r == nil then
+    local line = t.t[row]
+    if type(line) ~= "string" then rows[row] = false; return 0 end
+    r = { starts = {}, types = {} }
+    local at = 0
+    for v, n in line:gmatch("(%d+)%*(%d+)") do
+      r.starts[#r.starts + 1] = at
+      r.types[#r.types + 1] = tonumber(v)
+      at = at + tonumber(n)
+    end
+    r.last = at
+    rows[row] = r
+  end
+  if not r or col < 0 or col >= r.last then return 0 end
+  local lo, hi = 1, #r.starts                     -- (the run holding col)
+  while lo < hi do
+    local mid = math.floor((lo + hi + 1) / 2)
+    if r.starts[mid] <= col then lo = mid else hi = mid - 1 end
+  end
+  return r.types[lo] or 0
+end
+function N.HasTerrain(inst) return terrain(inst) ~= nil end
+-- a path cell's terrain cost (sampled at its middle and four points round it)
+local terrCost = {}
+local function cellTerrain(inst, cx, cy)
+  local k = inst * 1e12 + keyOf(cx, cy)
+  local v = terrCost[k]
+  if v then return v end
+  v = 1
+  if terrain(inst) then
+    local x, y = (cx + 0.5) * CELL, (cy + 0.5) * CELL
+    local steep, wet = 0, 0
+    for _, o in ipairs({ { 0, 0 }, { 10, 10 }, { -10, 10 }, { 10, -10 }, { -10, -10 } }) do
+      local tt = N.TerrainAt(inst, x + o[1], y + o[2])
+      if tt == 1 then steep = steep + 1 elseif tt == 2 then wet = wet + 1 end
+    end
+    if steep >= 3 then v = STEEP_COST elseif wet >= 3 then v = WATER_COST end
+  end
+  terrCost[k] = v
+  return v
+end
+
+
 local function mark(inst, x, y)
   local w = walk[inst]
   if not w then w = {}; walk[inst] = w end
@@ -284,10 +346,150 @@ N.HitsWall = hitsWall
 -- (farming routes, Routes.lua) how passable the straight line a-b is on the walk map: the share of it over
 -- ground someone stood on, the longest stretch over ground nobody did (yards - water, cliffs, mountains),
 -- and whether it runs into a recorded wall. known = nil when the walk map has nothing for that continent.
+-- With ForeverDB's terrain grid: a steep stretch of 16+ yd (a cliff, a mountain side) or 60+ yd of deep water
+-- (a lake, the sea) on the way blocks the leg too; `rough` = the share of the leg that's steep or swimming.
+-- (The first and last 15 yd are left out: veins sit on ledges and slopes.)
+local function legTerrain(inst, ax, ay, bx, by)
+  if not terrain(inst) then return false, 0 end
+  local dx, dy = bx - ax, by - ay
+  local len = math.sqrt(dx * dx + dy * dy)
+  if len < 40 then return false, 0 end
+  local step = 8
+  local n = math.floor(len / step)
+  local steepRun, wetRun, rough, cnt = 0, 0, 0, 0
+  for k = 1, n - 1 do
+    local d = k * step
+    if d > 15 and d < len - 15 then
+      cnt = cnt + 1
+      local t = N.TerrainAt(inst, ax + dx * d / len, ay + dy * d / len)
+      if t == 1 then
+        steepRun = steepRun + step; rough = rough + 1
+        if steepRun >= 16 then return true, 1 end
+      else
+        steepRun = 0
+      end
+      if t == 2 then
+        wetRun = wetRun + step; rough = rough + 1
+        if wetRun >= 60 then return true, 1 end
+      else
+        wetRun = 0
+      end
+    end
+  end
+  return false, cnt > 0 and rough / cnt or 0
+end
+N.LegTerrain = legTerrain
+-- a walkable way from a to b on the terrain grid (16.7 yd cells): steep cells can't be crossed, deep water costs
+-- 3 times as much; searched inside the box round a and b (plus a margin). -> { {x, y}, ... } (a, the turns, b)
+-- and its length, or nil when there's no way within maxLen yards. The cells a and b stand in are always allowed
+-- (a vein on a ledge).
+local function heapPushT(h, node, f) h[#h + 1] = { node, f }; local i = #h
+  while i > 1 do local p = math.floor(i / 2); if h[p][2] <= h[i][2] then break end; h[p], h[i] = h[i], h[p]; i = p end end
+local function heapPopT(h)
+  local top = h[1]; local last = table.remove(h)
+  if #h > 0 then
+    h[1] = last; local i = 1
+    while true do
+      local l, r, m = i * 2, i * 2 + 1, i
+      if h[l] and h[l][2] < h[m][2] then m = l end
+      if h[r] and h[r][2] < h[m][2] then m = r end
+      if m == i then break end
+      h[m], h[i] = h[i], h[m]; i = m
+    end
+  end
+  return top
+end
+local function clearLine(inst, ax, ay, bx, by)
+  local dx, dy = bx - ax, by - ay
+  local len = math.sqrt(dx * dx + dy * dy)
+  local n = math.max(1, math.floor(len / 6))
+  for k = 1, n - 1 do
+    local f = k / n
+    if f * len > 35 and (1 - f) * len > 35 and N.TerrainAt(inst, ax + dx * f, ay + dy * f) == 1 then return false end
+  end
+  return true
+end
+function N.TerrainPath(inst, ax, ay, bx, by, maxLen, wide)
+  local t = terrain(inst)
+  if not t then return nil end
+  local c, o = t.c, t.o
+  local function rc(x, y) return math.floor((o - x) / c), math.floor((o - y) / c) end
+  local function xy(r, q) return o - (r + 0.5) * c, o - (q + 0.5) * c end
+  local r0, q0 = rc(ax, ay)
+  local r1, q1 = rc(bx, by)
+  local d = math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
+  local margin = math.floor(math.max(150, d * (wide and 1.5 or 0.6)) / c) + 2
+  local rmin, rmax = math.min(r0, r1) - margin, math.max(r0, r1) + margin
+  local qmin, qmax = math.min(q0, q1) - margin, math.max(q0, q1) + margin
+  local W = qmax - qmin + 1
+  local function key(r, q) return (r - rmin) * W + (q - qmin) end
+  local start, goal = key(r0, q0), key(r1, q1)
+  local g, came, h = { [start] = 0 }, {}, {}
+  local function est(r, q) local dr, dq = r - r1, q - q1; return math.sqrt(dr * dr + dq * dq) end
+  heapPushT(h, start, est(r0, q0))
+  local limit = (maxLen or d * 2) / c
+  local n = 0
+  while #h > 0 do
+    local cur = heapPopT(h)[1]
+    if cur == goal then break end
+    n = n + 1
+    if n > (wide and 60000 or 20000) then return nil end
+    local r, q = math.floor(cur / W) + rmin, cur % W + qmin
+    for dr = -1, 1 do for dq = -1, 1 do
+      if dr ~= 0 or dq ~= 0 then
+        local nr, nq = r + dr, q + dq
+        if nr >= rmin and nr <= rmax and nq >= qmin and nq <= qmax then
+          local nk = key(nr, nq)
+          local x, y = xy(nr, nq)
+          -- (a vein sits in the cliff foot: the steep cells right by either end can be stepped through)
+          local near = (math.abs(nr - r0) <= 2 and math.abs(nq - q0) <= 2) or (math.abs(nr - r1) <= 2 and math.abs(nq - q1) <= 2)
+          local tt = (nk == goal) and 0 or N.TerrainAt(inst, x, y)
+          if near and tt == 1 then tt = 0 end
+          if tt ~= 1 then
+            local step = ((dr ~= 0 and dq ~= 0) and 1.414 or 1) * (tt == 2 and 3 or 1)
+            local ng = g[cur] + step
+            if ng <= limit and (not g[nk] or ng < g[nk]) then
+              g[nk], came[nk] = ng, cur
+              heapPushT(h, nk, ng + est(nr, nq))
+            end
+          end
+        end
+      end
+    end end
+  end
+  if not g[goal] then return nil end
+  -- the cells back to the start, then only the turns kept (a straight run with nothing steep in between)
+  local cells = {}
+  local k = goal
+  while k do cells[#cells + 1] = k; k = came[k] end
+  local pts = { { ax, ay } }
+  local function at(kk) return xy(math.floor(kk / W) + rmin, kk % W + qmin) end
+  local i = #cells
+  while i > 1 do
+    local px, py = pts[#pts][1], pts[#pts][2]
+    local j = 1
+    for jj = 1, i - 1 do
+      local x, y = at(cells[jj])
+      if clearLine(inst, px, py, x, y) then j = jj; break end
+    end
+    if j == 1 then break end
+    local x, y = at(cells[j])
+    pts[#pts + 1] = { x, y }
+    i = j
+  end
+  pts[#pts + 1] = { bx, by }
+  local len = 0
+  for m = 2, #pts do len = len + math.sqrt((pts[m][1] - pts[m - 1][1]) ^ 2 + (pts[m][2] - pts[m - 1][2]) ^ 2) end
+  return pts, len
+end
 function N.Leg(inst, ax, ay, bx, by)
   buildInstance(inst)
+  local tblock, rough = legTerrain(inst, ax, ay, bx, by)
   local w = walk[inst]
-  if not w or not next(w) then return nil, 0, false end
+  if not w or not next(w) then
+    if terrain(inst) then return 1 - rough, 0, tblock end
+    return nil, 0, false
+  end
   local dx, dy = bx - ax, by - ay
   local len = math.sqrt(dx * dx + dy * dy)
   local steps = math.max(1, math.floor(len / (CELL * 0.5)))
@@ -303,7 +505,13 @@ function N.Leg(inst, ax, ay, bx, by)
       if run > longest then longest = run end
     end
   end
-  return steps > 1 and known / (steps - 1) or 1, longest, hitsWall(inst, ax, ay, bx, by) ~= nil
+  local share = steps > 1 and known / (steps - 1) or 1
+  -- (where the terrain grid knows the ground, it decides: an empty stretch over plain walkable ground isn't
+  -- a wall, a steep one is - whatever the spawns say)
+  if terrain(inst) then
+    return math.min(share, 1 - rough) + (1 - share) * 0.6, longest * 0.3, tblock or hitsWall(inst, ax, ay, bx, by) ~= nil
+  end
+  return share, longest, hitsWall(inst, ax, ay, bx, by) ~= nil
 end
 -- a way between hand-drawn walls that keeps to the middle of the passages: a fine grid (5 yards) round
 -- you and the target, the walls drawn into it, every square's distance to the nearest wall worked out,
@@ -698,7 +906,7 @@ function N:Path(from, to, oneLeg)
                   end
                 end
               elseif tr and tr[nk] then step = step * WALKED_COST end
-              step = step * avoidCost(nk)
+              step = step * avoidCost(nk) * cellTerrain(from.i, nx, ny)
               local ng = g[cur] + step
               if step < math.huge and (not g[nk] or ng < g[nk]) then
                 g[nk], came[nk], cxOf[nk], cyOf[nk] = ng, cur, nx, ny
@@ -769,7 +977,7 @@ end
 -- most of Questicus' lag while guiding). A target is keyed to 10 yards; the path's last point is
 -- always the exact target. Recomputed when the target changes, after 8 s, or when you leave the path
 local cache, cacheN = {}, 0
-function N:Forget() wipe(cache); cacheN = 0; wipe(zcell); wipe(wallSegs); wipe(wgDone) end
+function N:Forget() wipe(cache); cacheN = 0; wipe(zcell); wipe(wallSegs); wipe(wgDone); wipe(terrCost); wipe(terrRows) end
 function N.ForgetRoutes() wipe(cache); cacheN = 0 end
 -- route searches in the background, one at a time, a few ms a frame
 local bgQueue, bgJob = {}, nil
