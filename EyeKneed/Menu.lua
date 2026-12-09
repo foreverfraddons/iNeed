@@ -1146,6 +1146,13 @@ local function buildSettings()
   form.dropdown("Light the target up", ONOFF, function() return I.db.glow ~= false end, function(id) I.db.glow = id end)
   form.dropdown("Name plates for the light", ONOFF, function() return I.db.plates ~= false end, function(id) I.db.plates = id end)
   form.dropdown("Learn paths and flight times", ONOFF, function() return I.db.collect ~= false end, function(id) I.db.collect = id end)
+  form.dropdown("Stick to the roads", {
+    { id = "always", label = "Always" }, { id = "ask", label = "Ask on long walks" }, { id = "never", label = "Never" },
+  }, function() return I.db.roads or "ask" end, function(id)
+    I.db.roads = id
+    if I.Nav and I.Nav.RoadsChanged then I.Nav.RoadsChanged() end
+  end)
+  form.note(I.Mesh and I.Mesh.Has and "Walking paths use ForeverDB's map of the world (ForeverDB_Nav): round buildings, up stairs, along the roads." or "Walking paths: ForeverDB_Nav isn't installed.", 2)
   form.y = form.y - 4
   form.head("Auction house")
   form.dropdown("Scan it when you open it", ONOFF, function() return I.db.ahscan ~= false end, function(id) I.db.ahscan = id end)

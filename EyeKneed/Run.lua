@@ -564,6 +564,18 @@ function U.Start(route, goalItem, n)
 end
 function U.Route() return run and run.route end
 function U.Index() return run and run.idx end
+-- the route got its turns put in (worked out in the background): the stop you're on keeps its place
+function U.Remapped(route, old)
+  local r = run
+  if not r or r.route ~= route then return end
+  local function find(st)
+    for k, s in ipairs(route.stops) do if s == st then return k end end
+    return 1
+  end
+  local cur, first = old[r.idx], old[r.first]
+  r.idx, r.first = find(cur), find(first)
+  if r.phase == "run" and aimStop then aimStop() end
+end
 function U.Current() return run end
 
 -- ------------------------------------------------------------------ loot

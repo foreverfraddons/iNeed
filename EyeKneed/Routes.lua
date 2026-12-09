@@ -652,26 +652,73 @@ local function gatherLoop(inst, pts)
   return tour, kept, len, walk
 end
 -- the ways round, put in once a route is wanted (started, shown on the map) - not for every route in the list
-function R.Finish(route)
+-- (with the navmesh the turns take a moment - ~1.5 s for a long loop - so they're worked out in the background, a
+-- few ms a frame; the route runs on its stops meanwhile and gets the turns put in when they're ready. `now` =
+-- at once, here)
+local finJobs, finFrame = {}, nil
+local function applyFinish(route, stops, len)
+  local old = route.stops
+  route.stops, route.len = stops, len
+  if I.Run and I.Run.Remapped then pcall(I.Run.Remapped, route, old) end
+  if R.Redraw then pcall(R.Redraw) end
+end
+function R.Finish(route, now)
   if not route or route.round then return route end
   route.round = true
-  if #route.stops > 2 then
+  if #route.stops <= 2 then return route end
+  local Mh = I.Mesh
+  if now or not (Mh and Mh.Has and Mh.Has(route.inst)) or not CreateFrame then
     local stops, len = R.WayRound(route.inst, route.stops)
-    route.stops, route.len = stops, len
+    applyFinish(route, stops, len)
+    return route
   end
+  local base = route.stops
+  finJobs[#finJobs + 1] = { route = route, co = coroutine.create(function() return R.WayRound(route.inst, base) end) }
+  if not finFrame then
+    finFrame = CreateFrame("Frame")
+    finFrame:SetScript("OnUpdate", function(self)
+      local j = finJobs[1]
+      if not j then self:Hide(); return end
+      if I.Nav and I.Nav.SliceStart then I.Nav.SliceStart() end
+      local ok, stops, len = coroutine.resume(j.co)
+      if not ok or coroutine.status(j.co) == "dead" then
+        table.remove(finJobs, 1)
+        if ok and stops then applyFinish(j.route, stops, len) end
+      end
+    end)
+  end
+  finFrame:Show()
   return route
 end
+function R.Finishing(route) for _, j in ipairs(finJobs) do if j.route == route then return true end end return false end
 -- the loop with the ways round cliffs and lakes put in: a leg whose straight line is blocked gets the turns of a
 -- walkable way (Nav.TerrainPath) as extra stops marked `via` - the arrow leads round, nothing to gather there
 local function wayRound(inst, a, b)
   local d = dist(a, b)
+  -- (the navmesh, where there is one: the real way, round rocks and buildings too - turns only where it bends)
+  local Mh = I.Mesh
+  if Mh and Mh.Has and Mh.Has(inst) and d > 25 then
+    local p, len = Mh.Path(inst, a.x, a.y, b.x, b.y, { maxNodes = 25000, tick = I.Nav and I.Nav.tick })
+    if p then
+      if #p <= 1 or len <= d * 1.04 then return nil, nil, true end
+      local pts = { { a.x, a.y } }
+      for k = 1, #p - 1 do pts[#pts + 1] = { p[k].x, p[k].y } end
+      pts[#pts + 1] = { b.x, b.y }
+      return pts, len, true
+    end
+    -- (no way on the mesh at all: this leg can't be walked - the stop at its end is cut off)
+    return nil, nil, false
+  end
   local _, blocked = leg(inst, a, b)
   if not blocked or not (I.Nav and I.Nav.TerrainPath) then return nil, nil, true end
   local pts, plen = I.Nav.TerrainPath(inst, a.x, a.y, b.x, b.y, math.max(d * 3, d + 400))
   if not pts then pts, plen = I.Nav.TerrainPath(inst, a.x, a.y, b.x, b.y, math.max(d * 6, d + 800), true) end
   return pts, plen, pts ~= nil
 end
-function R.WayRound(inst, tour, cost)
+function R.WayRound(inst, tour0, cost)
+  -- (on a copy: the list itself may be in use - a run going round it while this works in the background)
+  local tour = {}
+  for k, s in ipairs(tour0) do tour[k] = s end
   -- (a stop with no walkable way in from either side - a vein up on a ledge - is left out)
   local ways = {}
   local function way(a, b)
@@ -1186,6 +1233,7 @@ local function hideAll()
 end
 local drawMapNow
 local function drawMap() local ok, err = pcall(drawMapNow); if not ok and I.Debug then I:Debug(err) end end
+R.Redraw = drawMap
 function drawMapNow()
   hideAll()
   local route = (I.Run and I.Run.Route and I.Run.Route()) or shownRoute

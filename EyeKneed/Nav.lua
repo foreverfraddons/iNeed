@@ -816,9 +816,68 @@ local function lineClear(w, ax, ay, bx, by)
 end
 
 -- list of waypoints {i, x, y} from `from` to `to` (the last one is `to`)
+-- ---------------------------------------------------------------- the navmesh (ForeverDB_Nav, NavMesh.lua)
+-- Where ForeverDB_Nav has the continent, walking paths come from it: round buildings, rocks, cliffs and water,
+-- up stairs and ramps, through doors - the real world, not the walk map's guess. Hand-drawn walls still win
+-- (a crossing over one isn't used). Roads: Q.db.roads "always" (prefer roads), "never", or "ask" (default) -
+-- a walk of ROAD_ASK yd or more where the road way is clearly more road and not much longer asks once per target.
+N.ROAD_ASK = 700
+local roadChoice = {}            -- [target key] = true (roads) / false (shortest) - answers to the question
+local roadAsked = {}
+function N.RoadsChanged() wipe(roadChoice); wipe(roadAsked); N.ForgetRoutes() end
+local function wantRoads(key)
+  local set = Q.db and Q.db.roads or "ask"
+  if set == "always" then return true end
+  if set == "never" then return false end
+  return roadChoice[key] == true
+end
+N.WantRoads = wantRoads
+local function meshPath(from, to, roads)
+  local Mh = Q.Mesh
+  if not (Mh and Mh.Has and Mh.Has(from.i)) then return nil end
+  local inst = from.i
+  local p, len, share = Mh.Path(inst, from.x, from.y, to.x, to.y, {
+    roads = roads,
+    wall = function(ax, ay, bx, by) return hitsWall(inst, ax, ay, bx, by) ~= nil end,
+    tick = tick,
+  })
+  if not p then return nil end
+  for _, q in ipairs(p) do q.i = inst end
+  return p, len, share
+end
+N.MeshPath = meshPath
+-- the question for a long walk (once per target): the road way vs the shortest
+function N.AskRoads(key, from, to)
+  if (Q.db and Q.db.roads or "ask") ~= "ask" or roadAsked[key] then return end
+  roadAsked[key] = true
+  local d = D.Dist(from, to)
+  if not d or d < N.ROAD_ASK then return end
+  local p1, l1, s1 = meshPath(from, to, false)
+  local p2, l2, s2 = meshPath(from, to, true)
+  if not (p1 and p2) then return end
+  -- (only when it's a real choice: the road way is clearly more road, and not more than 60% longer)
+  if s2 < s1 + 0.25 or l2 > l1 * 1.6 then return end
+  local extra = l2 - l1
+  local secs = extra / 7
+  local TE = Q.Teach
+  if not (TE and TE.Confirm) then return end
+  local txt = ("A long walk: about %s.\nStick to the roads? That way is %s longer (about %s), %d%% of it on roads."):format(
+    Q.Yards and Q.Yards(l1) or math.floor(l1) .. " yd", Q.Yards and Q.Yards(math.max(0, extra)) or math.floor(extra) .. " yd",
+    Q.Time and Q.Time(math.max(0, secs)) or math.floor(secs) .. " s", math.floor(s2 * 100 + 0.5))
+  TE:Confirm(txt, "Roads", function() roadChoice[key] = true; N.ForgetRoutes() end, nil, "Shortest way", function()
+    roadChoice[key] = false
+  end)
+end
+
 function N:Path(from, to, oneLeg)
   if not from or not to then return nil end
   if from.i ~= to.i then return { to } end
+  -- the navmesh first (the whole way: it knows the zones' borders by their ground)
+  do
+    local key = (to.i or 0) * 1e8 + math.floor(to.x / 10) * 1e4 + math.floor(to.y / 10)
+    local ok, p = softcall(meshPath, from, to, wantRoads(key))
+    if ok and p then return p end
+  end
   N:Prepare(from)
   curInst = from.i
   local w = walk[from.i]
@@ -1159,6 +1218,8 @@ function N:Route(here, to)
         cache[oldK] = nil; cacheN = cacheN - 1
       end
       e = {}; cache[key] = e; cacheN = cacheN + 1
+      -- (a new target: the roads question, when it's a long walk and the setting says ask)
+      if not N.quietRoads then softcall(N.AskRoads, key, { i = here.i, x = here.x, y = here.y }, to) end
     end
     e.at, e.from = now, { i = here.i, x = here.x, y = here.y }
     local pad = 200
