@@ -16,6 +16,7 @@ Theme.lua
 Data.lua
 Borders.lua
 Paths.lua
+Terrain.lua
 Nav.lua
 Catalog.lua
 Professions.lua

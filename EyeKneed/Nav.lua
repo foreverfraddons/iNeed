@@ -40,6 +40,10 @@ local terrRows = {}             -- [instance] = { [row] = { starts = {...}, type
 local function terrain(inst)
   local t = D.db and D.db.tgrid
   t = t and t[inst]
+  if not (type(t) == "table" and t.t) then
+    -- (ForeverDB without terrain yet: EyeKneed's own copy, Terrain.lua)
+    t = EyeKneedTerrain and EyeKneedTerrain[inst]
+  end
   return type(t) == "table" and t.t and t or nil
 end
 -- what the ground is at a world spot: 0 walkable / unknown, 1 steep, 2 deep water
