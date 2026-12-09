@@ -436,7 +436,8 @@ local function loopLen(s)
   for k = 1, #s do L = L + dist(s[k], s[k % #s + 1]) end
   return L
 end
-function R.Tour(stops)
+function R.Tour(stops, cost)
+  local dist = cost or dist
   local n = #stops
   if n < 3 then return stops end
   -- nearest next, from the stop furthest from the middle (a loop round the edge starts on the edge)
@@ -535,13 +536,129 @@ local function partOf(z, x, y)
   return ns or ew or "centre"
 end
 
+-- ------------------------------------------------------------------ gathering: areas, legs, detours
+-- (user: "make the ore and herb routes more efficient - don't route through mountains and obstructions, don't go
+-- around long obstructions for a couple of nodes and back out, don't cross big bodies of water")
+-- Addons can't read the terrain, so the walk map (Nav.lua: every spot something stands on, every place you've
+-- walked, recorded walls) stands in for it: a leg over a long stretch of ground nobody stood on is water, a cliff
+-- or a mountain. So: stops link into areas only over passable legs (an island, a valley, the far side of a lake
+-- = its own route); each leg costs more the more of it is unknown ground; a stop that costs a long detour for a
+-- node or two is dropped.
+local LINK, GAP_MAX, DETOUR = 320, 110, 200   -- yd: furthest link / longest unknown stretch / detour per node
+local GATHER_STOPS = 50
+R.LINK, R.GAP_MAX, R.DETOUR = LINK, GAP_MAX, DETOUR
+local function leg(inst, a, b)
+  local d = dist(a, b)
+  if not (I.Nav and I.Nav.Leg) then return d + (d > LINK and (d - LINK) * 2 or 0), false end
+  local known, gap, wall = I.Nav.Leg(inst, a.x, a.y, b.x, b.y)
+  if known == nil then return d + (d > LINK and (d - LINK) * 2 or 0), false end
+  local blocked = wall or gap > GAP_MAX
+  -- (a long leg with no node on it is dead walking: it costs double past LINK)
+  local long = d > LINK and (d - LINK) * 2 or 0
+  return d * (1 + 1.5 * (1 - known)) + long + (blocked and (d * 3 + 600) or 0), blocked
+end
+R.LegCost = leg
+-- spots merged into stops, each stop keeping its spots
+local function mergeKeep(pts, r)
+  local cells, list = {}, {}
+  for _, p in ipairs(pts) do
+    local k = math.floor(p[1] / r) * 100000 + math.floor(p[2] / r)
+    local c = cells[k]
+    if not c then c = { sx = 0, sy = 0, n = 0, w = 0, pts = {} }; cells[k] = c; list[#list + 1] = c end
+    c.sx, c.sy, c.n, c.w = c.sx + p[1], c.sy + p[2], c.n + 1, c.w + p[4]
+    c.pts[#c.pts + 1] = p
+  end
+  for _, c in ipairs(list) do c.x, c.y = c.sx / c.n, c.sy / c.n end
+  return list
+end
+-- the zone's spots -> areas (stops linked over passable legs): { { pts... }, ... }
+local function areas(inst, pts)
+  local r = 40
+  local stops = mergeKeep(pts, r)
+  while #stops > 160 do r = r * 1.35; stops = mergeKeep(pts, r) end
+  local parent = {}
+  for i = 1, #stops do parent[i] = i end
+  local function find(i) while parent[i] ~= i do parent[i] = parent[parent[i]]; i = parent[i] end return i end
+  for i = 1, #stops do
+    for j = i + 1, #stops do
+      local a, b = stops[i], stops[j]
+      if math.abs(a.x - b.x) <= LINK and math.abs(a.y - b.y) <= LINK and dist(a, b) <= LINK and find(i) ~= find(j) then
+        local _, blocked = leg(inst, a, b)
+        if not blocked then parent[find(i)] = find(j) end
+      end
+    end
+  end
+  local groups, order = {}, {}
+  for i, st in ipairs(stops) do
+    local g = find(i)
+    if not groups[g] then groups[g] = {}; order[#order + 1] = groups[g] end
+    for _, p in ipairs(st.pts) do table.insert(groups[g], p) end
+  end
+  table.sort(order, function(a, b) return #a > #b end)
+  return order
+end
+-- a loop through an area's spots: legs weighed by the walk map, then stops not worth their detour dropped
+local function gatherLoop(inst, pts)
+  local r = 40
+  local stops = mergeKeep(pts, r)
+  while #stops > GATHER_STOPS do r = r * 1.35; stops = mergeKeep(pts, r) end
+  if #stops < MIN_STOPS then return nil end
+  local memo = {}
+  local function cost(a, b)
+    local ka, kb = tostring(a), tostring(b)
+    local k = ka < kb and (ka .. kb) or (kb .. ka)
+    local c = memo[k]
+    if not c then c = leg(inst, a, b); memo[k] = c end
+    return c
+  end
+  local tour = R.Tour(stops, cost)
+  -- (detours: what a stop adds to the loop, per spot it holds - the worst one over DETOUR goes, again and again)
+  while #tour > MIN_STOPS do
+    local worst, wv
+    for i = 1, #tour do
+      local a, b, c = tour[(i - 2) % #tour + 1], tour[i], tour[i % #tour + 1]
+      local per = (cost(a, b) + cost(b, c) - cost(a, c)) / math.max(1, b.n)
+      if per > DETOUR and (not wv or per > wv) then worst, wv = i, per end
+    end
+    if not worst then break end
+    table.remove(tour, worst)
+  end
+  local kept = {}
+  for _, st in ipairs(tour) do for _, p in ipairs(st.pts) do kept[#kept + 1] = p end end
+  local len, walk = 0, 0
+  for i = 1, #tour do
+    len = len + dist(tour[i], tour[i % #tour + 1])
+    walk = walk + cost(tour[i], tour[i % #tour + 1])
+  end
+  return tour, kept, len, walk
+end
+
 -- ------------------------------------------------------------------ every route for an item
 local routeCache = {}
-function R.Build(item)
+local GATHER_KINDS = { mining = true, herb = true, fish = true, clam = true, pickup = true }
+R.GATHER_KINDS = GATHER_KINDS
+-- extra = more items to gather on the same route (user: "maybe they want to farm herbs and ores in the route at
+-- the same time") - their nodes join the first item's
+function R.Build(item, extra)
   local lv = I.player.level or 1
-  local ck = item .. ":" .. lv
+  local items = { item }
+  local more = {}
+  for _, x in ipairs(extra or {}) do if x ~= item then more[#more + 1] = x end end
+  table.sort(more)
+  for _, x in ipairs(more) do items[#items + 1] = x end
+  local ck = table.concat(items, "+") .. ":" .. lv
   if routeCache[ck] then return routeCache[ck] end
   local srcs = R.Sources(item)
+  if #items > 1 and GATHER_KINDS[srcs.kind] then
+    local seen = {}
+    for _, s in ipairs(srcs) do seen[s.key] = true end
+    for k = 2, #items do
+      local s2 = R.Sources(items[k])
+      if GATHER_KINDS[s2.kind] then
+        for _, s in ipairs(s2) do if not seen[s.key] then seen[s.key] = true; srcs[#srcs + 1] = s end end
+      end
+    end
+  end
   local byZone, order = {}, {}
   for _, s in ipairs(srcs) do
     for _, p in ipairs(spotsOf(s.key)) do
@@ -565,7 +682,7 @@ function R.Build(item)
     end
   end
   local guides = {}
-  for _, z in ipairs(R.GUIDES[itemName(item)] or {}) do guides[z] = true end
+  for _, it in ipairs(items) do for _, z in ipairs(R.GUIDES[itemName(it)] or {}) do guides[z] = true end end
   local out = {}
   local creatures = srcs.kind == "kill" or srcs.kind == "skin"
   if creatures then
@@ -615,23 +732,44 @@ function R.Build(item)
   end
   for _, e in ipairs(order) do
     if #e.pts >= MIN_SPOTS then
-      local r = 40
-      local stops = merge(e.pts, r)
-      while #stops > MAX_STOPS do r = r * 1.35; stops = merge(e.pts, r) end
-      if #stops >= MIN_STOPS then
-        stops = R.Tour(stops)
-        local len = loopLen(stops)
-        local keys = {}
-        for k in pairs(e.srcs) do keys[#keys + 1] = k end
-        table.sort(keys, function(a, b) return e.srcs[a] > e.srcs[b] end)
-        local route = {
-          id = item .. ":" .. e.z.area, item = item, area = e.z.area, zone = e.z.name, inst = e.z.inst, ui = e.z.ui,
-          stops = stops, len = len, spots = #e.pts, weight = e.w, kind = srcs.kind, skill = e.skill,
-          lo = e.lo, hi = e.hi, elite = e.elite, keys = keys, counts = e.srcs, rec = guides[e.z.name] or false,
-        }
-        -- (a few spots in a tiny loop aren't a farm: nodes take minutes to come back - the + 1500 weighs that in)
-        route.score = e.w * 1000 / (len + 1500) * (route.rec and 1.3 or 1) * (route.elite and 0.6 or 1)
-        out[#out + 1] = route
+      local list = areas(e.z.inst, e.pts)
+      local nAreas = 0
+      for _, pts in ipairs(list) do if #pts >= MIN_SPOTS then nAreas = nAreas + 1 end end
+      for k, pts in ipairs(list) do
+        if #pts >= MIN_SPOTS then
+          local stops, kept, len, walk = gatherLoop(e.z.inst, pts)
+          if stops and #kept >= MIN_SPOTS then
+            local w, cs, skill, sx, sy = 0, {}, nil, 0, 0
+            local kinds = {}
+            for _, p in ipairs(kept) do
+              local src = p[3]
+              w = w + p[4]
+              sx, sy = sx + p[1], sy + p[2]
+              cs[src.key] = (cs[src.key] or 0) + 1
+              if src.skill and (not skill or src.skill < skill) then skill = src.skill end
+              if src.prof and src.prof ~= "kill" then
+                local cur = kinds[src.prof]
+                if cur == nil or (src.skill and src.skill < cur) then kinds[src.prof] = src.skill or 0 end
+              end
+            end
+            local keys = {}
+            for key in pairs(cs) do keys[#keys + 1] = key end
+            table.sort(keys, function(x, y) return cs[x] > cs[y] end)
+            local nk = 0
+            for _ in pairs(kinds) do nk = nk + 1 end
+            local route = {
+              id = ck .. ":" .. e.z.area .. ":" .. k, item = item, items = items, area = e.z.area, inst = e.z.inst, ui = e.z.ui,
+              zone = nAreas > 1 and (e.z.name .. " (" .. partOf(e.z, sx / #kept, sy / #kept) .. ")") or e.z.name,
+              zoneName = e.z.name, stops = stops, len = len, walk = walk, spots = #kept, weight = w,
+              kind = nk > 1 and "mixed" or srcs.kind, kinds = kinds, skill = skill, keys = keys, counts = cs,
+              rec = guides[e.z.name] or false, dropped = #pts - #kept,
+            }
+            -- (a few spots in a tiny loop aren't a farm: nodes take minutes to come back - the + 1500 weighs that in;
+            -- the walk-weighed length counts, so a loop over rough ground ranks lower than its straight length)
+            route.score = w * 1000 / (walk + 1500) * (route.rec and 1.3 or 1)
+            out[#out + 1] = route
+          end
+        end
       end
     end
   end
@@ -649,9 +787,66 @@ end
 function R.Forget() wipe(routeCache); wipe(hasCache) end
 I:On("PLAYER_LEVEL_UP", function() R.Forget() end)
 
+-- what else you could gather along a route: other veins / herbs with spots in its zone, most first
+-- { { item, spots, ok, why }, ... }
+function R.Extras(route)
+  if not GATHER_KINDS[route.kind] and route.kind ~= "mixed" then return {} end
+  local have = {}
+  for _, it in ipairs(route.items or { route.item }) do have[it] = true end
+  local out = {}
+  for it in pairs(R.Gatherable()) do
+    if not have[it] then
+      local s = R.Sources(it, true)
+      local nm = itemName(it)
+      -- (ores and herbs themselves - not what a vein drops on the side: stone, gems, seeds)
+      local main = (s.kind == "mining" and nm:find(" Ore$")) or (s.kind == "herb" and R.HERBS[nm] ~= nil)
+      if main then
+        local n, skill = 0, nil
+        for _, src in ipairs(s) do
+          for _, p in ipairs(spotsOf(src.key)) do if p[3].area == route.area then n = n + 1 end end
+          if src.skill and (not skill or src.skill < skill) then skill = src.skill end
+        end
+        if n >= 5 then
+          local ok, why = R.Need({ kind = s.kind, skill = skill })
+          out[#out + 1] = { it, n, ok, why }
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b) if a[3] ~= b[3] then return a[3] end return a[2] > b[2] end)
+  for k = #out, 9, -1 do out[k] = nil end
+  return out
+end
+-- the route of a rebuilt set nearest the one you had (same zone, its middle closest)
+function R.Nearest(list, old)
+  local function mid(r) local x, y = 0, 0 for _, st in ipairs(r.stops) do x, y = x + st.x, y + st.y end return x / #r.stops, y / #r.stops end
+  local ox, oy = mid(old)
+  local best, bd
+  for _, r in ipairs(list) do
+    if r.area == old.area then
+      local x, y = mid(r)
+      local d = (x - ox) ^ 2 + (y - oy) ^ 2
+      if not bd or d < bd then best, bd = r, d end
+    end
+  end
+  return best
+end
+function R.ItemsText(route)
+  local t = {}
+  for _, it in ipairs(route.items or { route.item }) do t[#t + 1] = itemName(it) end
+  return table.concat(t, " + ")
+end
+
 -- the profession a route needs, and whether you have it high enough: ok, "needs Mining 175" / nil
 local PROF = { mining = { 186, "Mining" }, herb = { 182, "Herbalism" }, skin = { 393, "Skinning" }, fish = { 356, "Fishing" } }
 function R.Need(route)
+  if route.kind == "mixed" and route.kinds then
+    for kind, skill in pairs(route.kinds) do
+      local ok, why = R.Need({ kind = kind, skill = skill })
+      if not ok then return ok, why end
+    end
+    return true
+  end
   local p = PROF[route.kind]
   if not p then return true end
   local mine = I.Prof and I.Prof.Of and I.Prof.Of(p[1])
@@ -662,6 +857,7 @@ function R.Need(route)
 end
 function R.KindWord(route, n)
   local k = route.kind
+  if k == "mixed" then return n == 1 and "node" or "nodes" end
   if k == "mining" then return n == 1 and "vein" or "veins" end
   if k == "herb" then return n == 1 and "herb" or "herbs" end
   if k == "clam" then return n == 1 and "clam" or "clams" end
@@ -819,6 +1015,12 @@ local function build()
       end
       if #names > 0 then GameTooltip:AddLine("From: " .. table.concat(names, ", "), 0.7, 0.7, 0.7, true) end
       if s.route.rec then GameTooltip:AddLine("A spot farming guides recommend for this.", 0.31, 0.82, 0.77, true) end
+      if (s.route.dropped or 0) > 0 then
+        GameTooltip:AddLine(s.route.dropped .. " out-of-the-way spots left out (a long walk, water or rough ground for a node or two).", 0.7, 0.7, 0.7, true)
+      end
+      if R.GATHER_KINDS[s.route.kind] or s.route.kind == "mixed" then
+        GameTooltip:AddLine("Want herbs and ore on the same trip? Press Start - \"Also gather\" adds them.", 0.7, 0.7, 0.7, true)
+      end
       GameTooltip:Show()
     end)
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)

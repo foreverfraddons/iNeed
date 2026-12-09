@@ -281,6 +281,30 @@ local function hitsWall(i, ax, ay, bx, by)
   end
 end
 N.HitsWall = hitsWall
+-- (farming routes, Routes.lua) how passable the straight line a-b is on the walk map: the share of it over
+-- ground someone stood on, the longest stretch over ground nobody did (yards - water, cliffs, mountains),
+-- and whether it runs into a recorded wall. known = nil when the walk map has nothing for that continent.
+function N.Leg(inst, ax, ay, bx, by)
+  buildInstance(inst)
+  local w = walk[inst]
+  if not w or not next(w) then return nil, 0, false end
+  local dx, dy = bx - ax, by - ay
+  local len = math.sqrt(dx * dx + dy * dy)
+  local steps = math.max(1, math.floor(len / (CELL * 0.5)))
+  local step = len / steps
+  local known, run, longest = 0, 0, 0
+  for k = 1, steps - 1 do
+    local cx, cy = cellOf(ax + dx * k / steps, ay + dy * k / steps)
+    if w[keyOf(cx, cy)] then
+      known = known + 1
+      run = 0
+    else
+      run = run + step
+      if run > longest then longest = run end
+    end
+  end
+  return steps > 1 and known / (steps - 1) or 1, longest, hitsWall(inst, ax, ay, bx, by) ~= nil
+end
 -- a way between hand-drawn walls that keeps to the middle of the passages: a fine grid (5 yards) round
 -- you and the target, the walls drawn into it, every square's distance to the nearest wall worked out,
 -- and a search that pays extra for squares close to a wall - so in a corridor the way runs down the

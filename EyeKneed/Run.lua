@@ -160,6 +160,44 @@ local function buildAsk()
     b:SetScript("OnClick", function(s) ask.pick = s.item; ask:Paint() end)
     ask.opts[i] = b
   end
+  -- "Also gather:" other veins / herbs in the zone, joined into the route (user: "farm herbs and ores in the
+  -- route at the same time")
+  ask.alsoText = T.Text(ask, 12, T.c.text)
+  ask.alsoText:SetText("Also gather:")
+  ask.chips = {}
+  for i = 1, 6 do
+    local b = CreateFrame("Button", nil, ask)
+    b:SetSize(102, 22)
+    b.bg = T.RFill(b, "bg2")
+    T.Border(b, T.c.line)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(16, 16)
+    b.icon:SetPoint("LEFT", 3, 0)
+    b.name = T.Text(b, 10, T.c.text)
+    b.name:SetPoint("LEFT", b.icon, "RIGHT", 3, 0)
+    b.name:SetPoint("RIGHT", b, "RIGHT", -3, 0)
+    b.name:SetJustifyH("LEFT")
+    b.name:SetWordWrap(false)
+    b:SetScript("OnClick", function(s)
+      if not s.item then return end
+      ask.extra[s.item] = not ask.extra[s.item] or nil
+      local list = {}
+      for it in pairs(ask.extra) do list[#list + 1] = it end
+      local rebuilt = R.Build(ask.base.item, list)
+      ask.route = (#list > 0 and R.Nearest(rebuilt, ask.base)) or ask.base
+      ask:Fill()
+    end)
+    b:SetScript("OnEnter", function(s)
+      if not s.e then return end
+      GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(itemName(s.e[1]), 1, 0.82, 0)
+      GameTooltip:AddLine(s.e[2] .. " spots in this zone. Click to gather it on this route too.", 1, 1, 1, true)
+      if not s.e[3] then GameTooltip:AddLine(s.e[4], 0.88, 0.35, 0.29) end
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    ask.chips[i] = b
+  end
   ask.howMany = T.Text(ask, 12, T.c.text)
   ask.howMany:SetText("How many?")
   ask.minus = T.Button(ask, "-", 24, 22)
@@ -199,6 +237,30 @@ local function buildAsk()
       end
     end
     local y = -76 - shown * 26 - 10
+    -- (the "Also gather" chips)
+    local nc = 0
+    for i, b in ipairs(self.chips) do
+      local e = self.extras[i]
+      b.item, b.e = e and e[1], e
+      if e then
+        nc = i
+        b.icon:SetTexture(R.ItemIcon(e[1]))
+        b.name:SetText(itemName(e[1]))
+        local on = self.extra[e[1]]
+        T.SetBorderColor(b, T.rgba(on and T.c.gold or T.c.line))
+        b.name:SetTextColor(T.rgba(on and T.c.gold or (e[3] and T.c.text or T.c.dim)))
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", 14 + ((i - 1) % 3) * 105, y - 20 - math.floor((i - 1) / 3) * 25)
+        b:Show()
+      else
+        b:Hide()
+      end
+    end
+    self.alsoText:SetShown(nc > 0)
+    if nc > 0 then
+      self.alsoText:ClearAllPoints(); self.alsoText:SetPoint("TOPLEFT", 14, y)
+      y = y - 20 - math.ceil(nc / 3) * 25 - 8
+    end
     self.howMany:ClearAllPoints(); self.howMany:SetPoint("TOPLEFT", 14, y - 3)
     self.minus:ClearAllPoints(); self.minus:SetPoint("TOPLEFT", 100, y)
     self.num:ClearAllPoints(); self.num:SetPoint("LEFT", self.minus, "RIGHT", 4, 0)
@@ -211,16 +273,25 @@ end
 function U.Ask(route)
   if not route then return end
   if not ask then buildAsk() end
-  ask.route = route
-  ask.options = U.Options(route)
+  ask.base, ask.route, ask.extra = route, route, {}
+  ask.extras = R.Extras and R.Extras(route) or {}
   ask.pick = route.item
+  function ask:Fill()
+    local r = self.route
+    self.options = U.Options(r)
+    local okPick = false
+    for _, o in ipairs(self.options) do if o[1] == self.pick then okPick = true end end
+    if not okPick then self.pick = r.item end
+    self.title:SetText((R.ItemsText and R.ItemsText(r) or itemName(r.item)) .. " - " .. r.zone)
+    local d = R.Describe(r)
+    local ok, why = R.Need(r)
+    self.sub:SetText(d[1] .. (ok and "" or ("\n|cffe05a4a" .. why .. "|r")))
+    self:Paint()
+  end
+  ask.options = U.Options(route)
   local ch = ask.options[1] and ask.options[1][2] or 1
   ask.n = ch >= 0.3 and 20 or 5
-  ask.title:SetText(itemName(route.item) .. " - " .. route.zone)
-  local d = R.Describe(route)
-  local ok, why = R.Need(route)
-  ask.sub:SetText(d[1] .. (ok and "" or ("\n|cffe05a4a" .. why .. "|r")))
-  ask:Paint()
+  ask:Fill()
   ask:Show()
 end
 
@@ -347,6 +418,11 @@ U.GoalGot = goalGot
 function U.RateText(r)
   local hrs = math.max(elapsed(r), 60) / 3600
   if r.route.kind == "kill" then return I.Money(math.floor(totals(r) / hrs)) .. " an hour" end
+  if r.route.items and #r.route.items > 1 then
+    local n = 0
+    for _, it in ipairs(r.route.items) do n = n + (r.items[it] or 0) end
+    return ("%.0f gathered an hour"):format(n / hrs)
+  end
   local item = r.route.item
   local n = math.max(r.items[item] or 0, item == r.goalItem and goalGot(r) or 0)
   return ("%.0f %s an hour"):format(n / hrs, itemName(item))
@@ -355,7 +431,7 @@ function U.Paint()
   local P, r = panel, run
   if not (P and r) then return end
   P.icon:SetTexture(R.ItemIcon(r.goalItem or r.route.item))
-  P.title:SetText(itemName(r.route.item) .. " - " .. r.route.zone)
+  P.title:SetText((R.ItemsText and R.ItemsText(r.route) or itemName(r.route.item)) .. " - " .. r.route.zone)
   local n = #r.route.stops
   if r.phase == "travel" then
     local here = D:PlayerPos()
@@ -676,7 +752,7 @@ function U.Breakdown(r)
   done.r = r
   local reached = r.goal and goalGot(r) >= r.goal
   done.banner:SetText(reached and "Route complete!" or "Route ended")
-  done.sub:SetText(itemName(r.route.item) .. " - " .. r.route.zone)
+  done.sub:SetText((R.ItemsText and R.ItemsText(r.route) or itemName(r.route.item)) .. " - " .. r.route.zone)
   local L = linesOf(r)
   done.L = L
   for i, l in ipairs(done.rows) do
