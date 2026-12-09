@@ -175,11 +175,21 @@ function R.Sources(item, light)
       seen[key] = true
     end
   end
-  if #out > 0 then out.kind = out[1].prof; return out end
+  -- (fishing pools are the way for fish; for anything else creatures come first - Essence of Water: the Toxic
+  -- Horrors in Felwood, not fishing Patches of Elemental Water - the pools only when nothing drops it)
+  local pools
+  if #out > 0 then
+    local fish = true
+    for _, s in ipairs(out) do if s.prof ~= "fish" then fish = false end end
+    local nm = db.item and db.item[item] and db.item[item][1] or ""
+    if not fish or nm:find("^Raw ") or nm:find("Fish") then out.kind = out[1].prof; return out end
+    pools = out
+    out = { kind = nil }
+  end
   -- creatures: only for crafting materials (trade goods, reagents) - not every item that drops somewhere
   local it = db.item and db.item[item]
   local cls = it and tonumber(it[5])
-  if cls ~= 7 and cls ~= 5 then return out end
+  if cls ~= 7 and cls ~= 5 then if pools then pools.kind = "fish"; return pools end; return out end
   local lv = I.player.level or 1
   local byKey = {}
   -- (chance per 10000; for rare materials - pearls, gems, essences - what counts is relative to the best source)
@@ -212,9 +222,12 @@ function R.Sources(item, light)
   end
   local best = 0
   local w = D:World()
+  -- (the bar is set by creatures you can farm: out in the world, at least 3 of them - a rare spawn or a lone
+  -- boss with a 75% drop, Baron Charr's Essence of Fire, would otherwise rule out every elemental at 2%)
   local function outside(id)
-    for _, g in ipairs(db.spw["c" .. id] or {}) do if w[g[1]] then return true end end
-    return false
+    local n = 0
+    for _, g in ipairs(db.spw["c" .. id] or {}) do if w[g[1]] then n = n + math.floor((#g - 1) / 2) end end
+    return n >= 3
   end
   for _, c in ipairs(cands) do if c[2] > best and outside(c[1]) then best = c[2] end end
   local min = math.max(KILL_FLOOR, best * 0.1)
@@ -251,6 +264,7 @@ function R.Sources(item, light)
     for _, s in ipairs(out) do kinds[s.prof] = true end
     out.kind = kinds.kill and "kill" or kinds.skin and "skin" or kinds.clam and "clam" or "pickup"
   end
+  if #out == 0 and pools then pools.kind = "fish"; return pools end
   return out
 end
 
@@ -462,6 +476,65 @@ function R.Tour(stops)
   return tour
 end
 
+-- ------------------------------------------------------------------ creature camps
+-- (user: "routes for farming items off mobs should be smaller - a high density of mobs with a good drop rate in a
+-- smaller area, nobody wants to roam the whole map". So for creatures: the zone's densest camps - the spot whose
+-- surroundings hold the most drop chance, everything within CAMP_R of it - each its own short loop)
+local CAMP_R, CAMP_MIN, CAMPS_PER_ZONE, CAMP_STOPS = 170, 3, 3, 16
+local function camps(pts)
+  local out, used = {}, {}
+  for _ = 1, CAMPS_PER_ZONE do
+    local grid = {}
+    local function key(x, y) return math.floor(x / CAMP_R) * 100000 + math.floor(y / CAMP_R) end
+    for i, p in ipairs(pts) do
+      if not used[i] then
+        local k = key(p[1], p[2])
+        local c = grid[k]
+        if not c then c = {}; grid[k] = c end
+        c[#c + 1] = i
+      end
+    end
+    local function around(x, y)
+      local list, w = {}, 0
+      local gx, gy = math.floor(x / CAMP_R), math.floor(y / CAMP_R)
+      for dx = -1, 1 do for dy = -1, 1 do
+        for _, i in ipairs(grid[(gx + dx) * 100000 + gy + dy] or {}) do
+          local p = pts[i]
+          if (p[1] - x) ^ 2 + (p[2] - y) ^ 2 <= CAMP_R * CAMP_R then list[#list + 1] = i; w = w + p[4] end
+        end
+      end end
+      return list, w
+    end
+    local best, bw
+    for i, p in ipairs(pts) do
+      if not used[i] then
+        local _, w = around(p[1], p[2])
+        if not bw or w > bw then best, bw = i, w end
+      end
+    end
+    if not best then break end
+    -- (centred on the camp's weight, then gathered again around that centre)
+    local list = around(pts[best][1], pts[best][2])
+    local sx, sy, sw = 0, 0, 0
+    for _, i in ipairs(list) do local p = pts[i]; sx, sy, sw = sx + p[1] * p[4], sy + p[2] * p[4], sw + p[4] end
+    if sw > 0 then list = around(sx / sw, sy / sw) end
+    if #list < CAMP_MIN then break end
+    local members = {}
+    for _, i in ipairs(list) do used[i] = true; members[#members + 1] = pts[i] end
+    out[#out + 1] = members
+  end
+  return out
+end
+-- which part of the zone a spot is in: "north-west", "centre" ...
+local function partOf(z, x, y)
+  local fx = (x - z.x0) / math.max(1, z.x1 - z.x0)        -- (world x grows north)
+  local fy = (y - z.y0) / math.max(1, z.y1 - z.y0)        -- (world y grows west)
+  local ns = fx > 0.62 and "north" or fx < 0.38 and "south" or nil
+  local ew = fy > 0.62 and "west" or fy < 0.38 and "east" or nil
+  if ns and ew then return ns .. "-" .. ew end
+  return ns or ew or "centre"
+end
+
 -- ------------------------------------------------------------------ every route for an item
 local routeCache = {}
 function R.Build(item)
@@ -494,6 +567,52 @@ function R.Build(item)
   local guides = {}
   for _, z in ipairs(R.GUIDES[itemName(item)] or {}) do guides[z] = true end
   local out = {}
+  local creatures = srcs.kind == "kill" or srcs.kind == "skin"
+  if creatures then
+    for _, e in ipairs(order) do
+      for k, members in ipairs(camps(e.pts)) do
+        local r = 22
+        local stops = merge(members, r)
+        while #stops > CAMP_STOPS do r = r * 1.3; stops = merge(members, r) end
+        if #stops >= 2 then
+          stops = R.Tour(stops)
+          local len = #stops > 2 and loopLen(stops) or (#stops == 2 and 2 * dist(stops[1], stops[2]) or 0)
+          local w, cs, lo, hi, elite, sx, sy = 0, {}, nil, nil, false, 0, 0
+          for _, p in ipairs(members) do
+            local src = p[3]
+            w = w + p[4]
+            sx, sy = sx + p[1], sy + p[2]
+            cs[src.key] = (cs[src.key] or 0) + 1
+            if src.lo and (not lo or src.lo < lo) then lo = src.lo end
+            if src.hi and (not hi or src.hi > hi) then hi = src.hi end
+            if src.elite then elite = true end
+          end
+          local cx, cy = sx / #members, sy / #members
+          local span = 0
+          for _, p in ipairs(members) do span = math.max(span, math.sqrt((p[1] - cx) ^ 2 + (p[2] - cy) ^ 2)) end
+          local keys = {}
+          for key in pairs(cs) do keys[#keys + 1] = key end
+          table.sort(keys, function(a, b) return cs[a] > cs[b] end)
+          local skill
+          for _, key in ipairs(keys) do
+            for _, sr in ipairs(srcs) do if sr.key == key and sr.skill and (not skill or sr.skill < skill) then skill = sr.skill end end
+          end
+          local route = {
+            id = item .. ":" .. e.z.area .. ":" .. k, item = item, area = e.z.area, inst = e.z.inst, ui = e.z.ui,
+            zone = e.z.name .. " (" .. partOf(e.z, cx, cy) .. ")", zoneName = e.z.name, camp = true,
+            span = math.floor(span * 2), stops = stops, len = len, spots = #members, weight = w, kind = srcs.kind,
+            skill = skill, lo = lo, hi = hi, elite = elite, keys = keys, counts = cs, rec = guides[e.z.name] or false,
+          }
+          -- (drop chance packed in a small walk; a camp of a handful of creatures runs dry while they respawn)
+          route.score = w * 1000 / (len + 300) * math.min(1, #members / 10) * (route.rec and 1.3 or 1) * (elite and 0.6 or 1)
+          out[#out + 1] = route
+        end
+      end
+    end
+    table.sort(out, function(a, b) return a.score > b.score end)
+    routeCache[ck] = out
+    return out
+  end
   for _, e in ipairs(order) do
     if #e.pts >= MIN_SPOTS then
       local r = 40
@@ -566,7 +685,9 @@ function R.Pt(route, k)
 end
 function R.LapTime(route) return route.len / LOOP_SPEED end
 function R.Describe(route)
-  local bits = { #route.stops .. " stops", I.Yards(route.len) .. " loop", "about " .. I.Time(R.LapTime(route)) .. " a lap on foot" }
+  local bits = route.camp and { "a camp about " .. I.Yards(math.max(route.span, 40)) .. " across", #route.stops .. " stops",
+    I.Yards(route.len) .. " loop" } or
+    { #route.stops .. " stops", I.Yards(route.len) .. " loop", "about " .. I.Time(R.LapTime(route)) .. " a lap on foot" }
   local t = { table.concat(bits, " - ") }
   local w = route.spots .. " " .. R.KindWord(route, route.spots)
   if route.lo then
@@ -587,10 +708,11 @@ local function candOf(route, here)
   local c = { key = "route:" .. route.id, name = route.zone .. " route", sub = route.zone, pt = pt, dist = d, far = d == nil,
     sure = true, tags = {}, lines = R.Describe(route), route = route, entry = k }
   c.tags[#c.tags + 1] = #route.stops .. " stops"
-  c.tags[#c.tags + 1] = I.Yards(route.len) .. " loop"
+  c.tags[#c.tags + 1] = route.camp and (I.Yards(math.max(route.span, 40)) .. " across") or (I.Yards(route.len) .. " loop")
   if route.rec then c.tags[#c.tags + 1] = "guides' pick" end
   if not ok then c.tags[#c.tags + 1] = why; c.cant = true end
-  c.note = (route.rec and "|TInterface\\COMMON\\FavoritesIcon:12|t " or "") .. #route.stops .. " stops, " .. I.Yards(route.len) .. " loop"
+  c.note = (route.rec and "|TInterface\\COMMON\\FavoritesIcon:12|t " or "") .. (route.camp and
+    (route.spots .. " creatures in " .. I.Yards(math.max(route.span, 40))) or (#route.stops .. " stops, " .. I.Yards(route.len) .. " loop"))
   return c
 end
 R.CandOf = candOf
