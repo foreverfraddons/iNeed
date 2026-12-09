@@ -655,9 +655,188 @@ end
 -- (with the navmesh the turns take a moment - ~1.5 s for a long loop - so they're worked out in the background, a
 -- few ms a frame; the route runs on its stops meanwhile and gets the turns put in when they're ready. `now` =
 -- at once, here)
+-- ------------------------------------------------------------------ the navmesh: real walking distances
+-- (user: "Fix the routes to use the navmesh". With ForeverDB_Nav, a gathering route is worked out again on real
+-- walking distances: each stop's REF_NEAR nearest (within REF_REACH yd) walked on the mesh, every pair's walk from
+-- those (Dijkstra over that graph), stops you can't walk to from the main part dropped, the loop ordered and its
+-- detours pruned by walked yards, then length / score from the walk. In the background, best routes first; the
+-- list re-sorts as they come in. route.meshed = done (route.meshFail = no mesh there: left as it was)
+local REF_NEAR, REF_REACH = 6, 650
+function R.Refine(route)
+  if not route or route.meshed or route.camp or route.meshFail then return route end
+  local Mh = I.Mesh
+  local inst = route.inst
+  if not (Mh and Mh.Has and Mh.Has(inst)) then route.meshFail = true; return route end
+  local stops = {}
+  for _, s in ipairs(route.stops) do if not s.via then stops[#stops + 1] = s end end
+  local n = #stops
+  if n < 2 then route.meshed = true; return route end
+  local tick = I.Nav and I.Nav.tick
+  -- the graph: walked yards to each stop's nearest ones
+  local edge = {}
+  for i = 1, n do edge[i] = {} end
+  local tried = {}
+  for i = 1, n do
+    local near = {}
+    for j = 1, n do
+      if j ~= i then
+        local d = dist(stops[i], stops[j])
+        if d <= REF_REACH then near[#near + 1] = { j, d } end
+      end
+    end
+    table.sort(near, function(a, b) return a[2] < b[2] end)
+    for k = 1, math.min(REF_NEAR, #near) do
+      local j = near[k][1]
+      local key = i < j and (i * 1000 + j) or (j * 1000 + i)
+      if not tried[key] then
+        tried[key] = true
+        local a, b = stops[i], stops[j]
+        local p, len = Mh.Path(inst, a.x, a.y, b.x, b.y, { maxNodes = 6000, tick = tick, snap = 35 })
+        if p then
+          len = math.max(len, near[k][2])
+          edge[i][j], edge[j][i] = len, len
+        end
+      end
+    end
+  end
+  -- (tight clusters only link inside themselves: join clusters through their closest stops, while a walk exists)
+  for _ = 1, n do
+    local comp, nc = {}, 0
+    for i = 1, n do
+      if not comp[i] then
+        nc = nc + 1
+        local q, h = { i }, 1
+        comp[i] = nc
+        while q[h] do
+          local u = q[h]; h = h + 1
+          for v in pairs(edge[u]) do if not comp[v] then comp[v] = nc; q[#q + 1] = v end end
+        end
+      end
+    end
+    if nc <= 1 then break end
+    -- the closest pairs between different clusters, nearest first; a few tries per pair of clusters
+    local pairsList = {}
+    for i = 1, n do for j = i + 1, n do
+      if comp[i] ~= comp[j] then
+        local d = dist(stops[i], stops[j])
+        if d <= REF_REACH * 2 then pairsList[#pairsList + 1] = { i, j, d } end
+      end
+    end end
+    table.sort(pairsList, function(a, b) return a[3] < b[3] end)
+    local joined, triedC = false, {}
+    for _, pr in ipairs(pairsList) do
+      local ci, cj = comp[pr[1]], comp[pr[2]]
+      local ck = ci < cj and (ci * 1000 + cj) or (cj * 1000 + ci)
+      if (triedC[ck] or 0) < 3 then
+        triedC[ck] = (triedC[ck] or 0) + 1
+        local a, b = stops[pr[1]], stops[pr[2]]
+        local p, len = Mh.Path(inst, a.x, a.y, b.x, b.y, { maxNodes = 15000, tick = tick, snap = 35 })
+        if p then
+          len = math.max(len, pr[3])
+          edge[pr[1]][pr[2]], edge[pr[2]][pr[1]] = len, len
+          triedC[ck] = 99
+          joined = true
+        end
+      end
+    end
+    if not joined then break end
+  end
+  -- every pair's walk (Dijkstra from each stop; n <= 50)
+  local sp = {}
+  for s = 1, n do
+    local dd, done = { [s] = 0 }, {}
+    for _ = 1, n do
+      local u, ud
+      for v, dv in pairs(dd) do if not done[v] and (not ud or dv < ud) then u, ud = v, dv end end
+      if not u then break end
+      done[u] = true
+      for v, w in pairs(edge[u]) do
+        if not dd[v] or ud + w < dd[v] then dd[v] = ud + w end
+      end
+    end
+    sp[s] = dd
+  end
+  -- the main part: the stops that reach the most spots
+  local best, bw
+  for s = 1, n do
+    local w = 0
+    for v in pairs(sp[s]) do w = w + (stops[v].n or 1) end
+    if not bw or w > bw then best, bw = s, w end
+  end
+  local keep, idx = {}, {}
+  for v in pairs(sp[best]) do keep[#keep + 1] = stops[v]; idx[stops[v]] = v end
+  if #keep < MIN_STOPS then route.meshed = true; route.meshThin = true; return route end
+  local function cost(a, b)
+    local d = sp[idx[a]][idx[b]]
+    return d or (dist(a, b) * 4 + 2000)
+  end
+  local tour = R.Tour(keep, cost)
+  while #tour > MIN_STOPS do
+    local worst, wv
+    for i = 1, #tour do
+      local a, b, c = tour[(i - 2) % #tour + 1], tour[i], tour[i % #tour + 1]
+      local per = (cost(a, b) + cost(b, c) - cost(a, c)) / math.max(1, b.n or 1)
+      if per > DETOUR and (not wv or per > wv) then worst, wv = i, per end
+    end
+    if not worst then break end
+    table.remove(tour, worst)
+  end
+  local len, spots, w = 0, 0, 0
+  for i = 1, #tour do
+    len = len + cost(tour[i], tour[i % #tour + 1])
+    local st = tour[i]
+    spots = spots + #(st.pts or {})
+    for _, p in ipairs(st.pts or {}) do w = w + (p[4] or 0) end
+  end
+  if spots == 0 then spots, w = route.spots, route.weight end
+  route.dropped = (route.dropped or 0) + math.max(0, route.spots - spots)
+  route.stops, route.len, route.walk, route.spots, route.weight = tour, len, len, spots, w
+  route.score = w * 1000 / (len + 1500) * (route.rec and 1.3 or 1)
+  route.meshed = true
+  return route
+end
+local refJobs, refFrame, refLists = {}, nil, {}
+-- queue a list's routes (best first) for the background; the list re-sorts and the window repaints as they finish
+function R.RefineList(list)
+  local Mh = I.Mesh
+  if not (list and #list > 0 and Mh and Mh.Has and CreateFrame) then return end
+  if refLists[list] then return end
+  refLists[list] = true
+  for _, route in ipairs(list) do
+    if not route.camp and not route.meshed and Mh.Has(route.inst) then refJobs[#refJobs + 1] = { route = route, list = list } end
+  end
+  if #refJobs == 0 then return end
+  if not refFrame then
+    refFrame = CreateFrame("Frame")
+    refFrame:SetScript("OnUpdate", function(self)
+      local j = refJobs[1]
+      if not j then self:Hide(); return end
+      if not j.co then
+        if j.route.meshed then table.remove(refJobs, 1); return end
+        j.co = coroutine.create(function() return R.Refine(j.route) end)
+      end
+      if I.Nav and I.Nav.SliceStart then I.Nav.SliceStart() end
+      local ok = coroutine.resume(j.co)
+      if not ok then j.route.meshFail = true end
+      if not ok or coroutine.status(j.co) == "dead" then
+        table.remove(refJobs, 1)
+        local still = false
+        for _, k in ipairs(refJobs) do if k.list == j.list then still = true; break end end
+        -- (re-sorted after each one, so the best stays on top as they come in)
+        table.sort(j.list, function(a, b) return a.score > b.score end)
+        local w = R.Window and R.Window()
+        if w and w:IsShown() and w.list == j.list and w.Paint then pcall(w.Paint, w) end
+        if not still and I.Fire then pcall(I.Fire, I, "IN_ROUTES_MESHED") end
+      end
+    end)
+  end
+  refFrame:Show()
+end
+function R.Refining(route) for _, j in ipairs(refJobs) do if j.route == route then return true end end return false end
+
 local finJobs, finFrame = {}, nil
-local function applyFinish(route, stops, len)
-  local old = route.stops
+local function applyFinish(route, stops, len, old)
+  old = old or route.stops
   route.stops, route.len = stops, len
   if I.Run and I.Run.Remapped then pcall(I.Run.Remapped, route, old) end
   if R.Redraw then pcall(R.Redraw) end
@@ -668,22 +847,33 @@ function R.Finish(route, now)
   if #route.stops <= 2 then return route end
   local Mh = I.Mesh
   if now or not (Mh and Mh.Has and Mh.Has(route.inst)) or not CreateFrame then
+    if not route.meshed then R.Refine(route) end
     local stops, len = R.WayRound(route.inst, route.stops)
     applyFinish(route, stops, len)
     return route
   end
-  local base = route.stops
-  finJobs[#finJobs + 1] = { route = route, co = coroutine.create(function() return R.WayRound(route.inst, base) end) }
+  -- (refined on the mesh first when it isn't yet: the stops and their order come from walking distances)
+  -- (queued in the list's refining and not begun: taken from there; begun: this waits for it)
+  for k = #refJobs, 1, -1 do
+    if refJobs[k].route == route and not refJobs[k].co then table.remove(refJobs, k) end
+  end
+  finJobs[#finJobs + 1] = { route = route, before = route.stops, co = coroutine.create(function()
+    while not route.meshed and R.Refining(route) do coroutine.yield() end
+    if not route.meshed then R.Refine(route) end
+    local old = route.stops
+    local stops, len = R.WayRound(route.inst, old)
+    return stops, len, old
+  end) }
   if not finFrame then
     finFrame = CreateFrame("Frame")
     finFrame:SetScript("OnUpdate", function(self)
       local j = finJobs[1]
       if not j then self:Hide(); return end
       if I.Nav and I.Nav.SliceStart then I.Nav.SliceStart() end
-      local ok, stops, len = coroutine.resume(j.co)
+      local ok, stops, len, old = coroutine.resume(j.co)
       if not ok or coroutine.status(j.co) == "dead" then
         table.remove(finJobs, 1)
-        if ok and stops then applyFinish(j.route, stops, len) end
+        if ok and stops then applyFinish(j.route, stops, len, j.before) end
       end
     end)
   end
@@ -698,7 +888,7 @@ local function wayRound(inst, a, b)
   -- (the navmesh, where there is one: the real way, round rocks and buildings too - turns only where it bends)
   local Mh = I.Mesh
   if Mh and Mh.Has and Mh.Has(inst) and d > 25 then
-    local p, len = Mh.Path(inst, a.x, a.y, b.x, b.y, { maxNodes = 25000, tick = I.Nav and I.Nav.tick })
+    local p, len = Mh.Path(inst, a.x, a.y, b.x, b.y, { maxNodes = 25000, tick = I.Nav and I.Nav.tick, snap = 35 })
     if p then
       if #p <= 1 or len <= d * 1.04 then return nil, nil, true end
       local pts = { { a.x, a.y } }
@@ -862,6 +1052,7 @@ function R.Build(item, extra)
     end
     table.sort(out, function(a, b) return a.score > b.score end)
     routeCache[ck] = out
+    R.RefineList(out)
     return out
   end
   for _, e in ipairs(order) do
@@ -909,6 +1100,7 @@ function R.Build(item, extra)
   end
   table.sort(out, function(a, b) return a.score > b.score end)
   routeCache[ck] = out
+  R.RefineList(out)
   return out
 end
 -- (a quick yes / no from the everyday data, for the search list - the full data loads when a route is wanted)
