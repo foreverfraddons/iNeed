@@ -754,69 +754,115 @@ end
 R.Window = function() return win end
 
 -- ------------------------------------------------------------------ the route on the world map
--- (a line of dots between the stops, on the zone's map: pins of our own, reused)
-local mapPins, mapHooked, shownRoute = {}, false, nil
+-- (the same way the arrow's map line is drawn: a frame of our own on the map's canvas, raised above the map's
+-- tiles and pins - textures on the canvas itself sit under the tile frames and never show)
+local wm = { lines = {}, dots = {} }
+local mapHooked, shownRoute = false, nil
+local function canvasOf()
+  local sc = WorldMapFrame and WorldMapFrame.ScrollContainer
+  return (sc and sc.Child) or (WorldMapFrame and WorldMapFrame.GetCanvas and WorldMapFrame:GetCanvas())
+end
+local function hideAll()
+  for _, l in ipairs(wm.lines) do l.bg:Hide(); l.fg:Hide() end
+  for _, d in ipairs(wm.dots) do d:Hide() end
+end
 local drawMapNow
-local function drawMap() local ok, err = pcall(drawMapNow); if not ok then I:Debug(err) end end
+local function drawMap() local ok, err = pcall(drawMapNow); if not ok and I.Debug then I:Debug(err) end end
 function drawMapNow()
-  for _, p in ipairs(mapPins) do p:Hide() end
-  local route = shownRoute or (I.Run and I.Run.Route and I.Run.Route())
+  hideAll()
+  local route = (I.Run and I.Run.Route and I.Run.Route()) or shownRoute
   if not (route and WorldMapFrame and WorldMapFrame:IsShown()) then return end
-  local canvas = WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer.Child
+  local canvas = canvasOf()
   local map = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
   if not (canvas and map) then return end
-  local W2, H2 = canvas:GetWidth(), canvas:GetHeight()
-  local k, n = 0, #route.stops
-  local function dot(x, y, big, col)
-    k = k + 1
-    local p = mapPins[k]
-    if not p then
-      p = canvas:CreateTexture(nil, "OVERLAY")
-      p:SetTexture("Interface\\COMMON\\Indicator-Gray")
-      mapPins[k] = p
-    end
-    p:SetParent(canvas)
-    p:SetSize(big and 14 or 5, big and 14 or 5)
-    p:SetVertexColor(col[1], col[2], col[3], col[4] or 1)
-    p:ClearAllPoints()
-    p:SetPoint("CENTER", canvas, "TOPLEFT", x * W2, -y * H2)
-    p:Show()
+  if not wm.frame then
+    wm.frame = CreateFrame("Frame", nil, canvas)
+    wm.frame:SetAllPoints(canvas)
   end
+  if wm.frame:GetParent() ~= canvas then wm.frame:SetParent(canvas); wm.frame:SetAllPoints(canvas) end
+  wm.frame:SetFrameLevel(math.min(9000, (canvas:GetFrameLevel() or 1) + 2500))
+  wm.frame:Show()
+  local cw, ch = canvas:GetSize()
+  if not (cw and cw > 0 and ch and ch > 0) then return end
+  local scale = (canvas.GetScale and canvas:GetScale()) or 1
+  local n = #route.stops
   local here = I.Run and I.Run.Route and I.Run.Route() == route and I.Run.Index and I.Run.Index() or nil
+  local pts = {}
   for i = 1, n do
-    local a, b = R.Pt(route, i), R.Pt(route, i % n + 1)
-    local ax, ay = D:OnMap(a, map, false)
-    local bx, by = D:OnMap(b, map, false)
-    if ax and bx then
-      local steps = math.max(1, math.floor(math.sqrt(((bx - ax) * W2) ^ 2 + ((by - ay) * H2) ^ 2) / 9))
-      for s = 1, steps - 1 do dot(ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps, false, { 0.88, 0.69, 0.29, 0.8 }) end
+    local x, y = D:OnMap(R.Pt(route, i), map, true)
+    pts[i] = x and { x, y } or false
+  end
+  local nl = 0
+  local thick = math.max(2, 3 / scale)
+  for i = 1, n do
+    local a, b = pts[i], pts[i % n + 1]
+    if a and b then
+      nl = nl + 1
+      local l = wm.lines[nl]
+      if not l then
+        l = { bg = wm.frame:CreateLine(nil, "OVERLAY", nil, 5), fg = wm.frame:CreateLine(nil, "OVERLAY", nil, 6) }
+        l.bg:SetColorTexture(0, 0, 0, 0.6)
+        l.fg:SetColorTexture(0.88, 0.69, 0.29, 0.95)
+        wm.lines[nl] = l
+      end
+      l.bg:SetThickness(thick + 2)
+      l.fg:SetThickness(thick)
+      for _, ln in ipairs({ l.bg, l.fg }) do
+        ln:SetStartPoint("TOPLEFT", canvas, a[1] * cw, -a[2] * ch)
+        ln:SetEndPoint("TOPLEFT", canvas, b[1] * cw, -b[2] * ch)
+        ln:Show()
+      end
     end
-    if ax then dot(ax, ay, true, i == here and { 0.31, 0.82, 0.77 } or { 1, 0.85, 0.3 }) end
+  end
+  local size = math.max(8, 12 / scale)
+  local nd = 0
+  for i = 1, n do
+    local p = pts[i]
+    if p then
+      nd = nd + 1
+      local d = wm.dots[nd]
+      if not d then
+        d = wm.frame:CreateTexture(nil, "OVERLAY", nil, 7)
+        d:SetTexture("Interface\\COMMON\\Indicator-Gray")
+        wm.dots[nd] = d
+      end
+      local cur = i == here
+      d:SetSize(cur and size * 1.6 or size, cur and size * 1.6 or size)
+      if cur then d:SetVertexColor(0.31, 0.82, 0.77) else d:SetVertexColor(1, 0.85, 0.3) end
+      d:ClearAllPoints()
+      d:SetPoint("CENTER", canvas, "TOPLEFT", p[1] * cw, -p[2] * ch)
+      d:Show()
+    end
   end
 end
 R.DrawMap = drawMap
-function R.ShowOnMap(route)
-  shownRoute = route
-  if not mapHooked and WorldMapFrame then
-    mapHooked = true
-    WorldMapFrame:HookScript("OnShow", function() I.After(0.05, drawMap) end)
-    if hooksecurefunc and WorldMapFrame.OnMapChanged then hooksecurefunc(WorldMapFrame, "OnMapChanged", function() I.After(0.05, drawMap) end) end
-    WorldMapFrame:HookScript("OnHide", function() shownRoute = nil; for _, p in ipairs(mapPins) do p:Hide() end end)
-  end
-  local ui = route.ui
-  if not ui then local m = D:MapPos(R.Pt(route, 1)); ui = m end
-  if ui then
-    if OpenWorldMap then pcall(OpenWorldMap, ui) elseif ToggleWorldMap then pcall(ToggleWorldMap) end
-    if WorldMapFrame and WorldMapFrame.SetMapID then pcall(WorldMapFrame.SetMapID, WorldMapFrame, ui) end
-  end
-  I.After(0.1, drawMap)
-end
+R._wm = wm
 function R.HookMap()
   if mapHooked or not WorldMapFrame then return end
   mapHooked = true
   WorldMapFrame:HookScript("OnShow", function() I.After(0.05, drawMap) end)
   if hooksecurefunc and WorldMapFrame.OnMapChanged then hooksecurefunc(WorldMapFrame, "OnMapChanged", function() I.After(0.05, drawMap) end) end
-  WorldMapFrame:HookScript("OnHide", function() shownRoute = nil; for _, p in ipairs(mapPins) do p:Hide() end end)
+  if hooksecurefunc and WorldMapFrame.OnCanvasScaleChanged then hooksecurefunc(WorldMapFrame, "OnCanvasScaleChanged", function() I.After(0.05, drawMap) end) end
+  WorldMapFrame:HookScript("OnHide", function() shownRoute = nil; hideAll() end)
+end
+-- (hooked as soon as the world map exists, so a running route shows whenever you open the map yourself)
+I:On("PLAYER_LOGIN", function() R.HookMap() end)
+I:On("ADDON_LOADED", function(name) if name == "Blizzard_WorldMap" then R.HookMap() end end)
+function R.ShowOnMap(route)
+  shownRoute = route
+  R.HookMap()
+  local ui = route.ui
+  if not ui then ui = D:MapPos(R.Pt(route, 1)) end
+  if ui then
+    if WorldMapFrame and not WorldMapFrame:IsShown() then
+      if OpenWorldMap then pcall(OpenWorldMap, ui) elseif ToggleWorldMap then pcall(ToggleWorldMap) end
+      if not WorldMapFrame:IsShown() then
+        if ShowUIPanel then pcall(ShowUIPanel, WorldMapFrame) else WorldMapFrame:Show() end
+      end
+    end
+    if WorldMapFrame and WorldMapFrame.SetMapID then pcall(WorldMapFrame.SetMapID, WorldMapFrame, ui) end
+  end
+  I.After(0.1, drawMap)
 end
 
 I:Command("routes", "routes for an item: /eyekneed routes copper ore", function(rest)
