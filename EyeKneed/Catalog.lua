@@ -330,7 +330,7 @@ function C:Build()
   for id, n in pairs(DB.npc) do
     local name, sub = n[1], n[2]
     if name and (sub or learnedRep[id] or learnedSell[id] or foodV[id] or drinkV[id] or stockOf(id)
-      or (DB.nsvc and DB.nsvc[id]) or (DB.fvend and DB.fvend[id])) and mine(id) and not junk(name, sub) then
+      or (DB.nsvc and DB.nsvc[id]) or (DB.fvend and DB.fvend[id])) and mine(id) and not junk(name, sub) and not C.Gone(id) then
       local low = (sub or ""):lower()
       if sub and not profT[id] then
         local g = subs[low]
@@ -1232,13 +1232,37 @@ function C:Get(id) C:Queries(); return C.byId and C.byId[id] end
 
 -- ------------------------------------------------------------------ search
 local items                 -- { lower name, item id }
+-- NPCs that only stand in the world during a one-time or invasion event (the AQ War Effort's collectors
+-- "<Copper Bar Collector>", the Scourge Invasion, the Elemental Invasion ...): left out of the search unless you've
+-- met one (its window seen). Holidays that come back every year (Darkmoon Faire, Lunar Festival, Winter Veil ...)
+-- stay, marked "only during ..."
+local ONE_TIME = { "AQ War Effort", "Scourge Invasion", "Elemental Invasion", "Dragons of Nightmare", "Popularity Contest",
+  "Southshore Assassins", "The Maul" }
+local goneCache = {}
+function C.Gone(id)
+  local v = goneCache[id]
+  if v ~= nil then return v end
+  v = false
+  local evs = D.db.nevent and D.db.nevent[id]
+  if evs and not ((I.db.sells or {})[id] or (I.db.repair or {})[id] ~= nil) then
+    v = true
+    for _, e in ipairs(evs) do
+      local name = D.db.gevent and D.db.gevent[e]
+      local once = false
+      for _, w in ipairs(ONE_TIME) do if name and name:find(w, 1, true) then once = true end end
+      if not once then v = false end          -- (one of its events comes back: a holiday - kept)
+    end
+  end
+  goneCache[id] = v
+  return v
+end
 local function buildNames()
   names, items = {}, {}
   local DB = D.db
   for id, n in pairs(DB.npc) do
     local f = DB.nfac and DB.nfac[id]
     if n[1] and (n[2] or f) and (f == nil or f:find(I.player.faction, 1, true)) and not junk(n[1], n[2])
-      and (DB.spw["c" .. id] or (DB.spm and DB.spm["c" .. id])) then
+      and (DB.spw["c" .. id] or (DB.spm and DB.spm["c" .. id])) and not C.Gone(id) then
       names[#names + 1] = { n[1]:lower(), id }
     end
   end
