@@ -825,10 +825,19 @@ N.ROAD_ASK = 700
 local roadChoice = {}            -- [target key] = true (roads) / false (shortest) - answers to the question
 local roadAsked = {}
 function N.RoadsChanged() wipe(roadChoice); wipe(roadAsked); N.ForgetRoutes() end
+-- (EverArrow leading for us: it asks - once - and we go by its answer)
+local function leader()
+  local ea = rawget(_G, "EverArrow")
+  if not (ea and ea.Nav and ea.Nav.WantRoads) then return nil end
+  local ok, on = pcall(function() return Q.Track and Q.Track.Handed and Q.Track:Handed() end)
+  return ok and on and ea.Nav or nil
+end
 local function wantRoads(key)
   local set = Q.db and Q.db.roads or "ask"
   if set == "always" then return true end
   if set == "never" then return false end
+  local L2 = leader()
+  if L2 then return L2.WantRoads(key) == true end
   return roadChoice[key] == true
 end
 N.WantRoads = wantRoads
@@ -849,6 +858,7 @@ N.MeshPath = meshPath
 -- the question for a long walk (once per target): the road way vs the shortest
 function N.AskRoads(key, from, to)
   if (Q.db and Q.db.roads or "ask") ~= "ask" or roadAsked[key] then return end
+  if leader() then return end
   roadAsked[key] = true
   local d = D.Dist(from, to)
   if not d or d < N.ROAD_ASK then return end
