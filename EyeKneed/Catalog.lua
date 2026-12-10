@@ -1064,6 +1064,7 @@ local function findItem(item)
     local DB = D.db
     return sortCands(npcCands(DB.vend[item] or {}, here, function(c, _, id)
       if not mine(id) then return false end
+      if C.Gone(id) then return false end
       c.repItem = item
       local x = DB.vendx and DB.vendx[id] and DB.vendx[id][item]
       local p = C.Price(id, item)
@@ -1282,10 +1283,14 @@ local items                 -- { lower name, item id }
 local ONE_TIME = { "AQ War Effort", "Scourge Invasion", "Elemental Invasion", "Dragons of Nightmare", "Popularity Contest",
   "Southshore Assassins", "The Maul" }
 local goneCache = {}
+-- NPCs ForeverDB lists that aren't in WoW Forever (user 2026-12-10: "Rune vendor doesn't exist" - Season of
+-- Discovery's Rune Brokers came in with map spots from another game version)
+C.NOT_IN_FOREVER = { [233335] = true, [233428] = true }
 function C.Gone(id)
   local v = goneCache[id]
   if v ~= nil then return v end
-  v = false
+  v = C.NOT_IN_FOREVER[id] == true
+  if v then goneCache[id] = v; return v end
   local evs = D.db.nevent and D.db.nevent[id]
   if evs and not ((I.db.sells or {})[id] or (I.db.repair or {})[id] ~= nil) then
     v = true
@@ -1313,7 +1318,7 @@ local function buildNames()
   local seen = {}
   for id in pairs(DB.vend or {}) do
     local it = DB.item and DB.item[id]
-    if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
+    if it and it[1] and C.Sold(id) then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
   end
   for id in pairs(DB.drop or {}) do
     local it = not seen[id] and DB.item and DB.item[id]
@@ -1364,8 +1369,21 @@ function C.ItemName(id)
   local n = GetItemInfo and GetItemInfo(id)
   return (type(n) == "string" and not I.Secret(n)) and n or ("Item " .. tostring(id))
 end
+-- is the item sold by a vendor that's really there (a spawn or map spot, not left out by C.Gone)?
+local soldCache = {}
+function C.Sold(id)
+  local v = soldCache[id]
+  if v ~= nil then return v end
+  v = false
+  local DB = D.db
+  for _, npc in ipairs(DB.vend and DB.vend[id] or {}) do
+    if (DB.spw["c" .. npc] or (DB.spm and DB.spm["c" .. npc])) and not C.Gone(npc) then v = true break end
+  end
+  soldCache[id] = v
+  return v
+end
 function C.BuyQuery(id)
-  if not (D.db.vend and D.db.vend[id]) then return nil end
+  if not (D.db.vend and D.db.vend[id]) or not C.Sold(id) then return nil end
   return q("item" .. id, "Buy: " .. C.ItemName(id), itemIcon(id), findItem(id), { itemID = id, spec = { kind = "item", id = id } })
 end
 function C.DropQuery(id)
