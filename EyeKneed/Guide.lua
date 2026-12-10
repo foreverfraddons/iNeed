@@ -433,8 +433,19 @@ end)
 
 -- ------------------------------------------------------------------ start either kind
 -- mode: "waypoint" (pin, arrow, line, light) or "guide" (the same, step by step)
-function I:Go(c, mode)
+function I:Go(c, mode, sure)
   if not (c and c.pt) then return end
+  -- reputation check first (Catalog's C.RepBlock): say why before sending you to someone who won't deal with you
+  if not sure and c.id and I.Catalog and I.Catalog.RepBlock then
+    local why = c.repBlock or I.Catalog.RepBlock(c.id, c.repItem)
+    if why and I.Teach and I.Teach.Confirm then
+      I.Teach:Confirm(why .. ".\nGo to " .. c.name .. " anyway?", "Go anyway", function() I:Go(c, mode, true) end,
+        nil, "Not now")
+      return true
+    elseif why then
+      I:Print("|cffff6152" .. why .. ".|r")
+    end
+  end
   TK:Stop("new")
   local here = D:PlayerPos()
   if mode == "guide" then

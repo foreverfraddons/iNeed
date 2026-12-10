@@ -237,6 +237,44 @@ function C.RepPrice(npc, item)
   return rp[math.max(1, math.min(5, st - 2))], fac
 end
 
+-- ------------------------------------------------------------------ reputation check before sending you (user 2026-12-10:
+-- "Make sure to do a rep req check on vendors before sending players to them")
+-- An NPC of a reputation faction (ForeverDB nrep) won't deal with you below Neutral (Unfriendly NPCs don't open
+-- their window, Hostile ones attack); a few only from a higher standing. ForeverDB's numbers: 3 Neutral, 4 Friendly.
+C.NPC_MIN = { [12944] = { 4, 59 } }  -- { standing, faction }: Lokhtos Darkbargainer trades only with Friendly Thorium Brotherhood
+local NEUTRAL = 3
+-- why you can't get it there yet ("Pattern: X needs Honored with Cenarion Circle - you're Friendly"), faction, standing; or nil.
+-- item = also the item's own standing (repitem / Kovarel). A faction you have no standing with counts as Neutral.
+function C.RepBlock(npc, item)
+  local DB = D.db
+  local min = C.NPC_MIN[npc]
+  local fac = (DB.nrep and DB.nrep[npc]) or (min and min[2])
+  if fac then
+    local st = C.MyStanding(fac)
+    local need = min and min[1] or NEUTRAL
+    if fac and st and st < need then
+      local n = D:NPC(npc)
+      return (n and n[1] or "This NPC") .. " won't deal with you below " .. C.STANDING[need + 1] .. " with "
+        .. C.FactionName(fac) .. " - you're " .. (C.STANDING[st + 1] or "below Neutral"), fac, need
+    end
+  end
+  if item then
+    local rf, rst = C.RepNeed(item)
+    if rf and rst then
+      local st = C.MyStanding(rf) or NEUTRAL
+      if st < rst then
+        return (C.ItemName(item) or "That item") .. " needs " .. C.STANDING[rst + 1] .. " with " .. C.FactionName(rf)
+          .. " - you're " .. (C.STANDING[st + 1] or "below Neutral"), rf, rst
+      end
+    end
+  end
+end
+-- (the short tag in the list)
+local function repTag(c)
+  local _, fac, need = C.RepBlock(c.id, c.repItem)
+  c.tags[#c.tags + 1] = "|cffff6152needs " .. (C.STANDING[(need or NEUTRAL) + 1] or "") .. " " .. C.FactionName(fac) .. "|r"
+end
+
 -- is this NPC one of a service's ("repair", "food", "inn", "stable", "class", "bank", "auction")?
 function C.Is(service, npc) C:Build(); return byService[service] ~= nil and byService[service][npc] ~= nil end
 -- an item's class, sub class and slot: ForeverDB's item row, else the game's own item table
@@ -450,6 +488,9 @@ local function npcCands(ids, here, each)
       c.down = true
     end
     if each and each(c, v, id) == false then return end
+    -- reputation: an NPC (or, for items, the item) you can't deal with yet goes last, tagged; I:Go asks first
+    c.repBlock = C.RepBlock(id, c.repItem)
+    if c.repBlock then repTag(c) end
     out[#out + 1] = c
   end
   if #ids > 0 then for _, id in ipairs(ids) do add(id, true) end
@@ -465,6 +506,7 @@ local function sortCands(list, here)
     if c.sure == false then c.rank = c.rank + 150 end       -- a little way back: not confirmed
     if c.rankAdd then c.rank = c.rank + c.rankAdd end
     if c.down then c.rank = c.rank + 1e5 end
+    if c.repBlock then c.rank = c.rank + 2e5 end
   end
   table.sort(list, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end return a.name < b.name end)
   for k = #list, MAXC + 1, -1 do list[k] = nil end
@@ -1022,6 +1064,7 @@ local function findItem(item)
     local DB = D.db
     return sortCands(npcCands(DB.vend[item] or {}, here, function(c, _, id)
       if not mine(id) then return false end
+      c.repItem = item
       local x = DB.vendx and DB.vendx[id] and DB.vendx[id][item]
       local p = C.Price(id, item)
       if p then c.tags[#c.tags + 1] = I.Money(p) .. ((x and x.s and x.s > 1) and (" for " .. x.s) or "") end
