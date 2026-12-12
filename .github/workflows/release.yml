@@ -69,9 +69,13 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Package and upload
-        uses: BigWigsMods/packager@v2
-        with:
-          args: -g 1.60.1
+        # (the BigWigs packager, run as a plain script: inside GitHub Actions it refuses a push run whose commit
+        # already has a tag - "Found future tag ..., not packaging" - and this job tags the commit itself, so
+        # push-started releases were tagged but never uploaded. GITHUB_ACTIONS cleared for
+        # the script only: it then packages the tagged commit and uploads it like a local run.)
         env:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
           GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/release.sh" https://raw.githubusercontent.com/BigWigsMods/packager/v2/release.sh
+          GITHUB_ACTIONS= bash "$RUNNER_TEMP/release.sh" -g 1.60.1
