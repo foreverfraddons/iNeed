@@ -305,7 +305,6 @@ function D:SetZoneOutline(zone, inst, loops)
   else EyeKneedCollect.zbord[zone] = nil end
   D:ForgetBorders()
   D:CrossingsChanged()
-  if Q.Nav then Q.Nav:Forget() end
 end
 -- a zone's outline as the database has it (or yours)
 function D:ZoneOutline(zone)

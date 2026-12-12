@@ -16,7 +16,6 @@ local SWATCH = { classic = { 0.17, 0.13, 0.08 }, midnight = { 0.05, 0.07, 0.11 }
   slate = { 0.08, 0.09, 0.10 }, ember = { 0.10, 0.05, 0.05 } }
 
 local function M() return I.Menu end
-local function TK() return I.Track end
 local function look() return I.db.look end
 local function apply()
   M():ApplyLook()
@@ -184,36 +183,6 @@ local function buildLookPage(p)
   end
 end
 
--- the arrow page: five looks (where it sits: layout mode)
-local function buildArrowPage(p)
-  local A = I.db.arrow
-  p.preview = p:CreateTexture(nil, "ARTWORK")
-  p.preview:SetSize(64, 64)
-  p.preview:SetPoint("TOPLEFT", 108, 0)
-  p.preview:SetVertexColor(0.45, 1, 0.4)
-  label(p, "Look", 0, -74)
-  p.styles = {}
-  for i = 1, #TK().ARROWS do
-    local b = choice(p, 46, 46)
-    b:SetPoint("TOPLEFT", (i - 1) * 56, -90)
-    b.tex = b:CreateTexture(nil, "ARTWORK")
-    b.tex:SetTexture(TK().ArrowArt(i))
-    b.tex:SetSize(32, 32)
-    b.tex:SetPoint("CENTER")
-    b.tex:SetVertexColor(0.45, 1, 0.4)
-    b:SetScript("OnClick", function() A.style = i; apply(); p:Sync() end)
-    b:SetScript("OnEnter", function(s) GameTooltip:SetOwner(s, "ANCHOR_TOP"); GameTooltip:SetText(TK().ARROWS[i], 1, 1, 1); GameTooltip:Show() end)
-    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    p.styles[i] = b
-  end
-  p:SetHeight(144)
-  function p:Sync()
-    local st = A.style or 1
-    p.preview:SetTexture(TK().ArrowArt(st))
-    for i, b in ipairs(p.styles) do mark(b, st == i) end
-  end
-end
-
 -- ------------------------------------------------------------------ the card
 local function buildCard()
   card = CreateFrame("Frame", "EyeKneedIntro", UIParent)
@@ -256,7 +225,7 @@ local function page(kind)
   if not card.pages[kind] then
     local p = CreateFrame("Frame", nil, card)
     p:SetWidth(308)
-    if kind == "look" then buildLookPage(p) else buildArrowPage(p) end
+    buildLookPage(p)
     card.pages[kind] = p
   end
   return card.pages[kind]
@@ -281,16 +250,13 @@ local STEPS = {
   { title = "Everything you might need, nearest first", before = openList, target = function() return menuParts().menu end,
     body = "Type what you're after: \"anvil\", \"banker\", \"expert leatherworking\", an item or a name.\n\nRows you'll never use (a moonwell when you're not a tailor) start hidden for you." },
   { title = "A row", before = openList, target = function() local r = menuParts().rows; return r and r[1] end,
-    body = "Left-click: what they teach, sell or where they fly - an auction house asks neutral or your side's.\n\nWaypoint puts a pin and an arrow on it. Guide me takes you step by step: walking, flights with a countdown, boats, your hearthstone.\n\nRight-click the marker in the world to clear it." },
+    body = "Left-click: what they teach, sell or where they fly - an auction house asks neutral or your side's.\n\nWaypoint and Guide me hand it to EverArrow (it comes with EyeKneed): the way round walls and up stairs, flights, boats, your hearthstone, the arrow and the line on the map." },
   { title = "Your list, your order", before = openList, target = function() return menuParts().menu end,
     body = "Drag a row up or down to reorder it.\n\nSlide a row to the left to hide it. The icon beside the gear at the bottom keeps everything you hid, so you can bring it back any time." },
   { title = "Make it yours", before = openList, target = function() return menuParts().menu end, page = "look",
     body = "Pick a look - it changes on the list right away. Later on these live in layout mode: click the list's box." },
-  { title = "The arrow", before = openList, target = function() return menuParts().menu end, page = "arrow",
-    skip = function() return I.Track.Handed and I.Track:Handed() end,      -- (EverArrow's arrow: set up there)
-    body = "The arrow points the way while you're guided. Pick how it looks here. Where it sits, its size and the line on the maps are in layout mode - click the arrow's box." },
   { title = "Put things where you want them", before = openList, target = function() return menuParts().menu end,
-    body = "Layout mode shows the button, the list, the arrow and the step card in boxes. Drag a box to move it, resize it from its corner, and click it for that thing's own settings - size, look, what goes with it.\n\nThe gear at the bottom of the list: Edit layout and look.",
+    body = "Layout mode shows the button and the list in boxes (EverArrow's arrow has its own: /everarrow). Drag a box to move it, resize it from its corner, and click it for that thing's own settings - size, look, what goes with it.\n\nThe gear at the bottom of the list: Edit layout and look.",
     extra = { "Edit layout now", function() IN:Stop(true); if I.Layout then I.Layout:Enter() end end } },
   { title = "You're set", logo = true,
     body = "/eyekneed  opens the list\n/eyekneed layout  where things sit and how they look\n/eyekneed tour  shows this tour again\n\nEverything you picked can be changed in layout mode - click a box. The gear at the bottom of the list gets you there, and has Replay the tour.",

@@ -1,12 +1,12 @@
 -- EyeKneed: core namespace, saved variables, events, player info, helpers.
 -- "I need repairs / food / an innkeeper / a flight master / my trainer ...": one button, a short list,
--- and either a waypoint (arrow, map line, the target lit up when you're close) or a step-by-step route.
+-- and EverArrow (shipped with EyeKneed) leads you there: the way, flights, boats, hearthstone, arrow and map line.
 local ADDON = ...
 local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.32"
-I.REV = 52
+I.REV = 53
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- WoW 12 "secret" values (GUIDs / names in some situations): never touch them as strings

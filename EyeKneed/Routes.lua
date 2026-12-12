@@ -931,8 +931,9 @@ function R.WayRound(inst, tour0, cost)
         local a, b = tour[k], tour[k % #tour + 1]
         local _, _, ok = way(a, b)
         if not ok then
-          local sa = I.Nav.TerrainAt(inst, a.x, a.y) == 1
-          cut = (sa and not (I.Nav.TerrainAt(inst, b.x, b.y) == 1)) and k or (k % #tour + 1)
+          local TA = I.Nav and I.Nav.TerrainAt
+          local sa = TA and TA(inst, a.x, a.y) == 1
+          cut = (sa and not (TA(inst, b.x, b.y) == 1)) and k or (k % #tour + 1)
           break
         end
       end

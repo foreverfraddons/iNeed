@@ -1,8 +1,19 @@
 package-as: EyeKneed
 
-# the addon lives in EyeKneed/ in this repo; the zip holds just that folder
+# the addon lives in EyeKneed/ in this repo; the zip holds that folder - and EverArrow, which leads the way for
+# EyeKneed (user, 2026-12-12: "ship ever arrow with eyeneed"). EverArrow comes from its own repository's main
+# branch at release time (its .pkgmeta / README / .github are left out; only its EverArrow/ folder ships).
+externals:
+  EverArrowSrc:
+    url: https://github.com/foreverfraddons/EverArrow.git
+
 move-folders:
+  EyeKneed/EverArrowSrc/EverArrow: EverArrow
   EyeKneed/EyeKneed: EyeKneed
+
+# installing EyeKneed from CurseForge also installs ForeverDB (its data, and ForeverDB_Nav: the walking map)
+required-dependencies:
+  - forever-db
 
 ignore:
   - README.md

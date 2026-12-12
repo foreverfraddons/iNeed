@@ -2,7 +2,7 @@
 -- The button: left-click opens the list, right-click the options, drag moves it.
 -- The list: a search box on top, then the quick ones (repairs, food and water, innkeeper, flight
 -- master, stable master, your class trainer) - or what the search finds. Every row shows the nearest
--- one and has two buttons: "Waypoint" (pin, arrow, line, light) and "Guide me" (step by step).
+-- one and has two buttons: "Waypoint" (straight there) and "Guide me" (flights, boats, hearthstone) - EverArrow leads.
 -- Click a row itself: a trainer's lessons, a vendor's goods, a flight master's flights (window in
 -- Teach.lua); right-click: the same plus the other choices nearby.
 local I = EyeKneed
@@ -305,7 +305,7 @@ local function makeRow(i)
   r.l1:SetWordWrap(false)
   r.way = T.Button(r, "Waypoint", 74, 19)
   r.way:SetPoint("TOPRIGHT", -5, -4)
-  r.way.tip = "A pin on the map, an arrow and a line to it; it lights up when you're close."
+  r.way.tip = "EverArrow leads you straight there: arrow, line on the map, pin."
   r.way:SetScript("OnClick", function() go(r.entry, "waypoint") end)
   r.guide = T.Button(r, "Guide me", 74, 19)
   r.guide:SetPoint("TOPRIGHT", r.way, "BOTTOMRIGHT", 0, -2)
@@ -320,7 +320,7 @@ local function makeRow(i)
     b[1].ic:SetVertexColor(T.rgba(T.c.gold))
     b[1].ic:Hide()
   end
-  r.way.tip = "Waypoint: a pin on the map, an arrow and a line to it; it lights up when you're close."
+  r.way.tip = "Waypoint: EverArrow leads you straight there (arrow, line on the map, pin)."
   r.guide.tip = "Guide me: the fastest way there, one step at a time - flight paths, zeppelins and boats, your hearthstone."
   r.way.tipDefault, r.guide.tipDefault = r.way.tip, r.guide.tip
   layoutRow(r)
@@ -786,12 +786,8 @@ function M:ApplyLook(quiet)
     if not quiet and menu:IsShown() then refresh() end
   end
   if btn then btn:SetScale(I.db.button.scale or 1) end
-  if _G.EyeKneedGuide then _G.EyeKneedGuide:SetScale(I.db.guide.scale or 1) end
   if _G.EyeKneedTeach then _G.EyeKneedTeach:SetScale(lk.winScale or 1) end
-  if TK.ApplyArrowLook then TK:ApplyArrowLook() end
   if I.Layout and I.Layout.Active and I.Layout:Active() then
-    if TK.Preview then pcall(TK.Preview, TK, true) end       -- (the example arrow in the new look)
-    if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, true) end
     I.Layout:Refresh()
   elseif menu and menu:IsShown() then anchorMenu() end
 end
@@ -1007,118 +1003,6 @@ BUILD.menu = function()
   form.done()
   return f
 end
-BUILD.arrow = function()
-  local f = window("EyeKneedArrowOptions", "Arrow", 300, "FULLSCREEN_DIALOG")
-  local form = newForm(f, 300)
-  if rawget(_G, "EverArrow") then
-    form.note("While EverArrow has the arrow (the gear: Use EverArrow's arrow), shape, size and spot are set in EverArrow's layout mode.", 3)
-  end
-  form.head("Shape")
-  f.styles = {}
-  for i = 1, #TK.ARROWS do
-    local b = CreateFrame("Button", nil, f)
-    b:SetSize(46, 46)
-    b:SetPoint("TOPLEFT", 14 + (i - 1) * 55, form.y)
-    b.bg = T.RFill(b, "bg2S")
-    T.Border(b, T.c.line)
-    b.tex = b:CreateTexture(nil, "ARTWORK")
-    b.tex:SetTexture(TK.ArrowArt(i))
-    b.tex:SetSize(34, 34)
-    b.tex:SetPoint("CENTER")
-    b.tex:SetVertexColor(0.45, 1, 0.4)
-    b:SetScript("OnClick", function() I.db.arrow.style = i; M:ApplyLook(); form.refresh() end)
-    b:SetScript("OnEnter", function(s)
-      GameTooltip:SetOwner(s, "ANCHOR_TOP")
-      GameTooltip:SetText(TK.ARROWS[i], 1, 1, 1)
-      GameTooltip:Show()
-    end)
-    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    f.styles[i] = b
-  end
-  form.updaters[#form.updaters + 1] = function()
-    for i, b in ipairs(f.styles) do
-      T.SetBorderColor(b, T.rgba(((I.db.arrow.style or 1) == i) and T.c.accent or T.c.line))
-    end
-  end
-  form.y = form.y - 54
-  form.slider("Size", 0.6, 2.5, 0.05, function() return I.db.arrow.scale or 1 end, function(v) I.db.arrow.scale = v end, pct)
-  form.dropdown("Show the arrow", ONOFF, function() return I.db.arrow.shown ~= false end, function(id) I.db.arrow.shown = id end)
-  form.y = form.y - 4
-  form.head("With it")
-  form.dropdown("Line on the maps", ONOFF, function() return I.db.line ~= false end, function(id) I.db.line = id; TK:RefreshMap() end)
-  form.dropdown("Light the target up", ONOFF, function() return I.db.glow ~= false end, function(id) I.db.glow = id end)
-  form.dropdown("Marker in the world", ONOFF, function() return I.db.beacon.on ~= false end, function(id) I.db.beacon.on = id end)
-  form.y = form.y - 4
-  form.button("Reset the arrow", function()
-    local a = I.db.arrow
-    a.style, a.side, a.dock, a.scale, a.at, a.shown = 1, "left", nil, 1, nil, true
-    I.db.line, I.db.glow = true, true
-    M:ApplyLook(); relayout()
-  end)
-  form.done()
-  return f
-end
-BUILD.guide = function()
-  local f = window("EyeKneedCardOptions", "Step card", 300, "FULLSCREEN_DIALOG")
-  local form = newForm(f, 300)
-  form.slider("Size", 0.6, 1.8, 0.05, function() return I.db.guide.scale or 1 end, function(v) I.db.guide.scale = v end, pct)
-  form.dropdown("Sounds", ONOFF, function() return I.db.sound ~= false end, function(id) I.db.sound = id; I.db.beacon.sound = id end)
-  form.note("Theme, borders, corners and transparency: click the list's box.", 1)
-  form.y = form.y - 4
-  form.button("Reset the step card", function() I.db.guide.scale, I.db.guide.at = 1, nil; M:ApplyLook(); relayout() end)
-  form.done()
-  return f
-end
-BUILD.win = function()
-  local f = window("EyeKneedWindowOptions", "Detail window", 300, "FULLSCREEN_DIALOG")
-  local form = newForm(f, 300)
-  form.note("What a trainer teaches, a vendor sells, where a flight master flies, your stable.", 2)
-  form.slider("Size", 0.6, 1.6, 0.05, function() return look().winScale or 1 end, function(v) look().winScale = v end, pct)
-  form.y = form.y - 4
-  form.button("Reset the window", function() look().winScale, look().winAt = 1, nil; M:ApplyLook(); relayout() end)
-  form.done()
-  return f
-end
-function M:ElementOpen() return elemOpen end
-function M:CloseElementOptions()
-  for _, w in pairs(elemWin) do w:Hide() end
-  if dropList then dropList:Hide() end
-  elemOpen = nil
-end
--- open (or close, when it is open already) the settings of one thing, under its box (above it when
--- there is no room below)
-function M:ElementOptions(key, anchor)
-  if not BUILD[key] then return end
-  if elemOpen == key then M:CloseElementOptions() return end
-  M:CloseElementOptions()
-  local f = elemWin[key]
-  if not f then
-    f = BUILD[key]()
-    elemWin[key] = f
-    f:SetScript("OnHide", function()
-      if dropList then dropList:Hide() end
-      if elemOpen == key then elemOpen = nil; if I.Layout and I.Layout.Select then I.Layout:Select(nil) end end
-    end)
-  end
-  for _, u in ipairs(f.updaters) do u() end
-  f:ClearAllPoints()
-  local s = anchor and anchor.GetEffectiveScale and (anchor:GetEffectiveScale() / UIParent:GetEffectiveScale()) or 1
-  local bottom = anchor and anchor:GetBottom() and anchor:GetBottom() * s or nil
-  local cx = anchor and anchor:GetCenter()
-  if bottom and cx then
-    local x = cx * s
-    if bottom - 46 > f:GetHeight() then
-      f:SetPoint("TOP", UIParent, "BOTTOMLEFT", x, bottom - 40)
-    else
-      f:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", x, (anchor:GetTop() or 0) * s + 22)
-    end
-  else
-    f:SetPoint("CENTER")
-  end
-  elemOpen = key
-  f:Show()
-end
-
 -- ------------------------------------------------------------------ the small settings window (the gear)
 local function buildSettings()
   local f = window("EyeKneedSettings", "EyeKneed settings", 290)
@@ -1127,32 +1011,16 @@ local function buildSettings()
   if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedSettings") end
   local form = newForm(f, 290)
   form.head("Look and layout")
-  form.note("Click a box in the layout to change that thing: theme and borders on the list, shape and size on the arrow, and so on.", 3)
+  form.note("Click a box in the layout to change that thing: theme and borders on the list, the button's size and so on.", 3)
   form.button("Edit layout and look", function() f:Hide(); if I.Layout then I.Layout:Enter() end end)
   form.y = form.y - 4
   form.head("While you're led")
-  form.dropdown("Use EverArrow's arrow", ONOFF, function() return I.db.handover ~= false end, function(id)
-    local was = TK.Handed and TK:Handed()
-    I.db.handover = id
-    -- (something being led right now: hand it over / take it back at once)
-    local cur = TK:Current()
-    if cur and was ~= TK:Handed() then
-      local e = rawget(_G, "EverArrow")
-      if was and e and e.ClearTarget then pcall(e.ClearTarget, e, "EyeKneed") end
-      TK:Aim(cur)
-    end
+  form.note("EverArrow (it comes with EyeKneed) leads you: the way, flights and boats, the arrow, the line on the maps, the marker and the light. Its own settings: /everarrow.", 3)
+  form.button("EverArrow's settings", function()
+    f:Hide()
+    if SlashCmdList and SlashCmdList.EVERARROW then pcall(SlashCmdList.EVERARROW, "") end
   end)
-  form.note(rawget(_G, "EverArrow") and "EverArrow then draws the arrow, pin and line; EyeKneed's step card stays." or "Only when EverArrow is installed.", 2)
-  form.dropdown("Light the target up", ONOFF, function() return I.db.glow ~= false end, function(id) I.db.glow = id end)
-  form.dropdown("Name plates for the light", ONOFF, function() return I.db.plates ~= false end, function(id) I.db.plates = id end)
-  form.dropdown("Learn paths and flight times", ONOFF, function() return I.db.collect ~= false end, function(id) I.db.collect = id end)
-  form.dropdown("Stick to the roads", {
-    { id = "always", label = "Always" }, { id = "ask", label = "Ask on long walks" }, { id = "never", label = "Never" },
-  }, function() return I.db.roads or "ask" end, function(id)
-    I.db.roads = id
-    if I.Nav and I.Nav.RoadsChanged then I.Nav.RoadsChanged() end
-  end)
-  form.note(I.Mesh and I.Mesh.Has and "Walking paths use ForeverDB's map of the world (ForeverDB_Nav): round buildings, up stairs, along the roads." or "Walking paths: ForeverDB_Nav isn't installed.", 2)
+  form.dropdown("Learn flight times", ONOFF, function() return I.db.collect ~= false end, function(id) I.db.collect = id end)
   form.y = form.y - 4
   form.head("Auction house")
   form.dropdown("Scan it when you open it", ONOFF, function() return I.db.ahscan ~= false end, function(id) I.db.ahscan = id end)
@@ -1162,7 +1030,6 @@ local function buildSettings()
   form.button("Reset the look", function()
     local lk2 = I.db.look
     lk2.theme, lk2.alpha, lk2.border, lk2.square, lk2.compact = "classic", 1, "theme", false, false
-    I.db.arrow.style, I.db.arrow.side, I.db.arrow.dock = 1, "left", nil
     M:ApplyLook()
   end)
   form.done()
@@ -1216,12 +1083,7 @@ I:On("IN_AIM", function() I.After(0, function() if menu and menu:IsShown() then 
 -- ------------------------------------------------------------------ options (right-click)
 local OPTS = {
   { "Stop tracking", function() TK:Stop("you") end, show = function() return TK:Current() ~= nil end },
-  { "Arrow", get = function() return I.db.arrow.shown end, set = function(v) I.db.arrow.shown = v end },
-  { "Line on the map and minimap", get = function() return I.db.line end, set = function(v) I.db.line = v; TK:RefreshMap() end },
-  { "Light the target up when close (beam, sparkles)", get = function() return I.db.glow end, set = function(v) I.db.glow = v end },
-  { "Marker in the world (beam, distance)", get = function() return I.db.beacon.on end, set = function(v) I.db.beacon.on = v end,
-    show = function() return not (I.Beacon and I.Beacon.standDown) end },
-  { "Sounds", get = function() return I.db.sound end, set = function(v) I.db.sound = v; I.db.beacon.sound = v end },
+  { "Sounds", get = function() return I.db.sound end, set = function(v) I.db.sound = v end },
   { "Settings, layout and look", function() M:Open(); M:ToggleSettings() end },
   { "Reset the list's order", function() M:ResetOrder() end, show = function() return I.db.order ~= nil end },
   { "Lock this button", get = function() return I.db.button.locked end, set = function(v) I.db.button.locked = v end },
@@ -1364,13 +1226,10 @@ I:On("IN_READY", function()
 end)
 I:Command("button", "show / hide the EyeKneed button", function() M:ShowButton(not I.db.button.shown) end)
 I:Command("stop", "stop tracking", function() TK:Stop("you") end)
-I:Command("reset", "put the button, the arrow and the step card back where they started", function()
-  I.db.button.at, I.db.arrow.at, I.db.guide.at = nil, nil, nil
-  I.db.arrow.dock = nil
+I:Command("reset", "put the button back where it started", function()
+  I.db.button.at = nil
   I.db.button.scale = 1
   if btn then btn:SetScale(1); T.Place(btn, nil, "CENTER", 320, -140) end
-  if _G.EyeKneedGuide then T.Place(_G.EyeKneedGuide, nil, "TOP", 0, -150) end
-  if I.Track.PlaceArrow then I.Track:PlaceArrow() end
   M:ShowButton(true)
 end)
 

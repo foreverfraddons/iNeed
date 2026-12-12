@@ -24,12 +24,9 @@ local FRAMES = {
     if not _G.EyeKneedMenu and I.Menu then pcall(I.Menu.Open, I.Menu); pcall(I.Menu.Close, I.Menu) end
     return _G.EyeKneedMenu
   end,
-  arrow = function() return I.Track.Frame and I.Track.Frame() or _G.EyeKneedArrow end,
-  guide = function() return I.Guide.Frame and I.Guide.Frame() or _G.EyeKneedGuide end,
 }
 local HIDDEN = {
   button = function() return not I.db.button.shown end,
-  arrow = function() return (I.Track.Handed and I.Track:Handed()) or I.db.arrow.shown == false end,
 }
 
 local function sizeOf(el, f)

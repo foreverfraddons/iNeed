@@ -485,7 +485,8 @@ local function aimStop()
   busy = true
   local st = r.route.stops[r.idx]
   TK:Aim({ pt = pt, label = st.via and (r.route.zone .. " - the way round") or ("%s %d/%d"):format(r.route.zone, r.idx, #r.route.stops),
-    sub = itemName(r.route.item) .. " route", key = "route:" .. r.route.id, radius = STOP_R, final = false })
+    sub = itemName(r.route.item) .. " route", key = "route:" .. r.route.id, radius = STOP_R, final = false,
+    stay = true, mode = "waypoint" })
   busy = false
   TK.onReach = function() U.Next() end
   if R.DrawMap then R.DrawMap() end

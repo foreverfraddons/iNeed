@@ -746,6 +746,12 @@ end
 
 -- seconds of the fastest way (nil when there is none: an island with no flight path you know)
 function TR:Estimate(here, to)
+  -- (EverArrow leads the way: its own trip planner says how long - the same flights, boats and hearthstone)
+  local e = rawget(_G, "EverArrow")
+  if type(e) == "table" and type(e.TravelPlan) == "function" then
+    local ok, plan = pcall(e.TravelPlan, e, here and { pt = here }, { pt = to })
+    if ok and type(plan) == "table" and plan.t then return plan.t end
+  end
   local V, edges = graph(here, to)
   local chain, total = dijkstra(V, edges)
   return chain and total or nil

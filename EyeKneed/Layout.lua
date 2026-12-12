@@ -1,5 +1,5 @@
 -- EyeKneed layout mode (settings -> "Edit layout"; /eyekneed layout).
--- Everything EyeKneed puts on the screen - the button, the list, the arrow, the step card, the detail
+-- Everything EyeKneed puts on the screen - the button, the list, the detail
 -- window - shows as a box you can drag about on a grid, with a grip in its bottom right corner to
 -- resize it. The real thing shows under its box (the arrow and the step card with an example on them,
 -- the list open) and follows the box while you drag or resize it. Click a box: that thing's own settings
@@ -35,16 +35,6 @@ local ELEMS = {
     scale = function() return look().menuScale or 1 end, setScale = function(s) look().menuScale = s end,
     frame = function() return _G.EyeKneedMenu end, preview = true,
     note = "Right-click: back to opening at the button" },
-  { key = "arrow", label = "Arrow", w = 56, h = 56, point = "TOP", x = 0, y = -250, min = 0.6, max = 2.5,
-    get = function() return I.db.arrow.at end, set = function(v) I.db.arrow.at = v end,
-    scale = function() return I.db.arrow.scale or 1 end, setScale = function(s) I.db.arrow.scale = s end,
-    frame = function() return _G.EyeKneedArrow end, preview = true,
-    -- (with EverArrow the arrow is EverArrow's: moved and styled in EverArrow's own layout mode)
-    hidden = function() return I.Track.Handed and I.Track:Handed() end },
-  { key = "guide", label = "Step card", w = 310, h = 84, point = "TOP", x = 0, y = -150, min = 0.6, max = 1.8,
-    get = function() return I.db.guide.at end, set = function(v) I.db.guide.at = v end,
-    scale = function() return I.db.guide.scale or 1 end, setScale = function(s) I.db.guide.scale = s end,
-    frame = function() return _G.EyeKneedGuide end, preview = true },
   { key = "win", label = "Detail window", w = 400, h = 438, point = "CENTER", x = 0, y = 40, min = 0.6, max = 1.6,
     get = function() return look().winAt end, set = function(v) look().winAt = v end,
     scale = function() return look().winScale or 1 end, setScale = function(s) look().winScale = s end,
@@ -61,8 +51,6 @@ applyTo = function(e)
       f:SetScale(e.scale())
       if e.key == "menu" then
         if e.get() then T.Place(f, e.get(), e.point, e.x, e.y) end
-      elseif e.key == "arrow" then
-        if I.Track.PlaceArrow then I.Track:PlaceArrow() end
       else
         T.Place(f, e.get(), e.point, e.x, e.y)
       end
@@ -486,15 +474,8 @@ end
 function L.PreviewAll(on)
   if on then
     if I.Menu and I.Menu.Open and not I.Menu:IsOpen() then pcall(I.Menu.Open, I.Menu) end
-    if I.Track.Preview and not (I.Track.Handed and I.Track:Handed()) then pcall(I.Track.Preview, I.Track, true) end
-    if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, true) end
   else
-    if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, false) end
-    if I.Track.Preview then pcall(I.Track.Preview, I.Track, false) end
     if I.Menu then I.Menu:Close() end
-    -- (the arrow handed to EverArrow, or nothing led: EyeKneed's own stays hidden)
-    local ar = _G.EyeKneedArrow
-    if ar and ((I.Track.Handed and I.Track:Handed()) or not I.Track:Current()) then ar:Hide() end
   end
 end
 function L.Apply(e) applyTo(e) end
@@ -534,8 +515,6 @@ function L:Leave()
   L.previewing = nil
   if I.Menu and I.Menu.CloseElementOptions then I.Menu:CloseElementOptions() end
   L:Select(nil)
-  if I.Guide and I.Guide.Preview then pcall(I.Guide.Preview, I.Guide, false) end
-  if I.Track.Preview then pcall(I.Track.Preview, I.Track, false) end
   if I.Menu then I.Menu:Close() end
   for _, m in pairs(movers) do m:Hide() end
   if grid then grid:Hide() end
@@ -552,7 +531,6 @@ function L:Reset()
     e.set(nil)
     e.setScale(1)
   end
-  I.db.arrow.dock = nil
   if I.Menu then I.Menu:ApplyLook(true) end
   for _, e in ipairs(ELEMS) do
     applyTo(e)

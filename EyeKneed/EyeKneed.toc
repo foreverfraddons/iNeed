@@ -1,10 +1,11 @@
 ## Interface: 16001, 120007
 ## Title: |cff4fd1c5Eye|r|cffe0b04aKneed|r
-## Notes: One button for "I need...": repairs, food and water, an innkeeper, a flight master, a stable master, your class trainer - or search for any trainer, vendor, item or person. Puts down a waypoint with an arrow and a line on the map, lights the target up when you get close, or guides you there step by step (flights, boats, hearthstone). Works on its own and inside Command Center.
+## Notes: One button for "I need...": repairs, food and water, an innkeeper, a flight master, a stable master, your class trainer - or search for any trainer, vendor, item or person. EverArrow (comes with it) leads you there: the way round walls and up stairs, flights, boats and your hearthstone, an arrow and a line on the map. Works on its own and inside Command Center.
 ## Author: Fatedfr
 ## Version: 1.6.32
 ## SavedVariables: EyeKneedDB, EyeKneedCollect
 ## SavedVariablesPerCharacter: EyeKneedChar
+## Dependencies: EverArrow
 ## OptionalDeps: ForeverDB, CommandCenter, Questicus, EllesmereUI
 ## X-Curse-Project-ID: 1857650
 ## IconTexture: Interface\AddOns\EyeKneed\Media\icon
@@ -15,17 +16,10 @@ Core.lua
 Theme.lua
 Data.lua
 Borders.lua
-Paths.lua
-Terrain.lua
-NavMesh.lua
-Nav.lua
 Catalog.lua
 Professions.lua
 Travel.lua
-Waypoint.lua
-Beacon.lua
 Track.lua
-Guide.lua
 Menu.lua
 Teach.lua
 Shop.lua
