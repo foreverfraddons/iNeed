@@ -220,7 +220,8 @@ local function updateArrow(here)
   -- along the less obstructed way, not through walls and water (close by - within sight - straight at
   -- it: a detour along known ground would point you away from a target you can see)
   local walled = I.Nav and I.Nav.HitsWall and I.Nav.HitsWall(here.i, here.x, here.y, aim.pt.x, aim.pt.y)
-  local p = (d > 80 or walled) and TK:Path(here)
+  -- (indoors and down in the Undercity - walls, floors and bridges between you and it - always along the way)
+  local p = (d > 80 or walled or here.fz or (IsIndoors and IsIndoors())) and TK:Path(here)
   local wp = (p and p[1]) or aim.pt
   local facing = GetPlayerFacing and GetPlayerFacing()
   if not facing or I.Secret(facing) then

@@ -841,16 +841,54 @@ local function wantRoads(key)
   return roadChoice[key] == true
 end
 N.WantRoads = wantRoads
+-- (a long search that found nothing - tens of thousands of steps - isn't tried again for the same place
+-- from about the same spot for a minute: the old way is used meanwhile)
+local meshFails = {}
 local function meshPath(from, to, roads)
   local Mh = Q.Mesh
   if not (Mh and Mh.Has and Mh.Has(from.i)) then return nil end
   local inst = from.i
+  local fk = inst .. ":" .. math.floor(to.x / 10) .. ":" .. math.floor(to.y / 10) .. ":" .. tostring(roads) .. ":" .. tostring(from.fz) .. ":" .. tostring(to.fz)
+  local now = GetTime and GetTime() or 0
+  local fl = meshFails[fk]
+  if fl and now - fl.t < 60 and D.Dist(from, fl.from) < 300 then N.last = { t = now, src = "mesh failed a moment ago" } return nil end
+  -- (the ends' heights when known: a caller's z, else a map that is under the ground - Undercity - so the
+  -- way goes down its lifts instead of to the ground above it)
+  -- (you down below, and a place with no height over the same city - most of them: Questicus' and the
+  -- like give none - is taken to be down there with you; only one outside it is up on the ground)
+  local under = Mh.UnderArea and function(q) return Mh.UnderArea(inst, q.x, q.y) end or function() return nil end
+  local spawnZ = function() return Mh.SpawnZ and Mh.SpawnZ(inst, to.x, to.y) or nil end
+  -- you: a height given, or "down below" (on the Undercity's map: every floor of that level counts)
+  local az = from.z or from.fz
+  local aLoose = from.z == nil and from.fz ~= nil
+  -- the target: a height given; else its spawn's own (ForeverDB spwz: the census officer's -55); else
+  -- "down below" (its map is Undercity's, or you're down there and it lies under the city: any floor there)
+  local bz, bLoose = to.z, false
+  if not bz then
+    local sz = spawnZ()
+    if sz and (to.fz or (az and under(to))) then bz = sz
+    elseif to.fz then bz, bLoose = to.fz, true
+    elseif az and under(to) then bz, bLoose = az, true end
+  end
+  local LOW = -20                -- (below this: the level under the ground)
+  -- (what the last search was given - /everarrow route shows it)
+  N.last = { t = now, from = { x = from.x, y = from.y, fz = from.fz }, to = { x = to.x, y = to.y, fz = to.fz, z = to.z },
+    az = az, bz = bz, aLoose = aLoose, bLoose = bLoose, src = "mesh" }
+  local aLow, bLow = az and az < LOW, bz and bz < LOW
   local p, len, share = Mh.Path(inst, from.x, from.y, to.x, to.y, {
+    az = az, bz = bz, aLoose = aLoose, bLoose = bLoose,
+    -- (one end below, the other not: that one is on the ground above, not on the level below)
+    aAbove = (bLow and not az) and bz + 25 or nil,
+    bAbove = (aLow and not bz) and az + 25 or nil,
     roads = roads,
     wall = function(ax, ay, bx, by) return hitsWall(inst, ax, ay, bx, by) ~= nil end,
     tick = tick,
   })
-  if not p then return nil end
+  if N.last then N.last.found, N.last.len = p and #p or 0, len end
+  if not p then
+    meshFails[fk] = { t = GetTime and GetTime() or 0, from = { i = from.i, x = from.x, y = from.y } }
+    return nil
+  end
   for _, q in ipairs(p) do q.i = inst end
   return p, len, share
 end
@@ -1217,7 +1255,9 @@ function N:Route(here, to)
   local stale = not p or now - e.at > 8
   -- (left the path: moved far from where it was worked out - the first corner itself can be 260+ yards
   -- away, which made the old check search again on every call)
-  if not stale and e.from and D.Dist(here, e.from) > math.max(80, D.Dist(e.from, to) * 0.15) then stale = true end
+  -- (indoors / down in the Undercity: much sooner - a few yards can put you on another walkway; EverArrow's rule)
+  local tightR = here.fz or (IsIndoors and IsIndoors())
+  if not stale and e.from and D.Dist(here, e.from) > (tightR and 25 or math.max(80, D.Dist(e.from, to) * 0.15)) then stale = true end
   if stale then
     if not e then
       -- (room for every leg of the route on the map: with only 8 they pushed each other out and were
@@ -1252,9 +1292,15 @@ function N:Route(here, to)
   if p and #p > 0 then p[#p] = to end            -- (exactly the target, not the one 10 yards off)
   -- drop waypoints you reached (walking to a person / object / place: only once you're really at the
   -- corner, so the arrow doesn't turn early; mobs wander, so those keep the looser radius)
-  local reach = (N.precise or (UnitIsGhost and UnitIsGhost("player"))) and 8 or 25
+  -- (indoors and down in the Undercity - turns, stairs and bridges close together - the same: a corner
+  -- counts as reached only once you're at it)
+  local tight = here.fz or (IsIndoors and IsIndoors())
+  local reach = (N.precise or tight or (UnitIsGhost and UnitIsGhost("player"))) and 8 or 25
   -- (and only once the way on to the next one is clear: never cut a corner round a wall's end)
-  while p and #p > 1 and D.Dist(here, p[1]) < reach and not hitsWall(here.i, here.x, here.y, p[2].x, p[2].y) do
+  -- (a lift on the way - Undercity's: kept till you are on its other level, so the arrow waits at it and
+  -- doesn't send you on over the ground above the way down)
+  local function atLift(n) return n.lift and ((n.liftDown and not here.fz) or (not n.liftDown and here.fz)) end
+  while p and #p > 1 and D.Dist(here, p[1]) < reach and not atLift(p[1]) and not hitsWall(here.i, here.x, here.y, p[2].x, p[2].y) do
     table.remove(p, 1)
   end
   -- corners already behind you (the way was worked out a little way back - in the background, or before
@@ -1262,7 +1308,7 @@ function N:Route(here, to)
   -- so the line doesn't loop back behind you and the arrow doesn't point back at them
   while p and #p > 1 do
     local a, b = p[1], p[2]
-    if D.Dist(here, b) < D.Dist(a, b) and D.Dist(here, a) < 120
+    if not atLift(a) and D.Dist(here, b) < D.Dist(a, b) and D.Dist(here, a) < (tight and 20 or 120)
       and not hitsWall(here.i, here.x, here.y, b.x, b.y) then
       table.remove(p, 1)
     else

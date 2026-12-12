@@ -101,7 +101,16 @@ end
 
 function D:PlayerPos()
   local ok, x, y, _, inst = pcall(UnitPosition, "player")
-  if ok and x and not I.Secret(x) then return { i = inst, x = x, y = y } end
+  if ok and x and not I.Secret(x) then
+    -- (down below a city - the game shows you the Undercity's own map: the height of that level, so the
+    -- way is planned on the walkways down there and not on the ground above them; EverArrow's rule)
+    local fz
+    if I.Mesh and I.Mesh.FloorHint and C_Map and C_Map.GetBestMapForUnit then
+      local okm, map = pcall(C_Map.GetBestMapForUnit, "player")
+      if okm and map then fz = I.Mesh.FloorHint(map) end
+    end
+    return { i = inst, x = x, y = y, fz = fz }
+  end
   -- where UnitPosition isn't allowed (instances): the map position
   if C_Map and C_Map.GetBestMapForUnit then
     local map = C_Map.GetBestMapForUnit("player")

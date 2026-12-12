@@ -1,6 +1,6 @@
 -- EyeKneed: walking paths on ForeverDB_Nav, the navmesh built from WoW Forever's own world (ground, buildings,
--- bridges, rocks and trees, every floor) with Recast. Also the reference reader for EverArrow / Questicus:
--- copy it freely.
+-- bridges, rocks and trees, every floor) with Recast. EverArrow's reader (r37, 2026-12-11) as it is - floors
+-- under the ground (Undercity), lifts, crossing-point costs, ForeverDB_Nav_Instances - with EyeKneed's name.
 --
 -- ForeverDBNav[mapID] = { v = 1, o = 17066.67, tile = 533.333, tiles = { ["tx_ty"] = "<string>" } }
 -- A tile string (base 64, 6 bits a char, low first):
@@ -27,17 +27,22 @@ local tiles = {}                         -- [inst] = { [tileKey] = tile }
 local loaded, tried = false, false
 
 -- the data: ForeverDB_Nav (load on demand), else nothing
+-- (the two continents: ForeverDB_Nav; dungeons, raids and battlegrounds: ForeverDB_Nav_Instances, loaded only once
+-- you are in one - each tried once, again after a fight)
+local triedAddon = {}
 local function data(inst)
   local d = ForeverDBNav and ForeverDBNav[inst]
-  if d or tried then return d end
-  tried = true
-  if InCombatLockdown and InCombatLockdown() then tried = false; return nil end
+  if d then return d end
+  local addon = (inst == 0 or inst == 1) and "ForeverDB_Nav" or "ForeverDB_Nav_Instances"
+  if triedAddon[addon] then return nil end
+  if InCombatLockdown and InCombatLockdown() then return nil end
+  triedAddon[addon] = true
   local load = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
-  if load then pcall(load, "ForeverDB_Nav") end
+  if load then pcall(load, addon) end
   return ForeverDBNav and ForeverDBNav[inst]
 end
 function M.Has(inst) return data(inst) ~= nil end
-function M.Forget() wipe(tiles); tried = false; if M._forgetUsed then M._forgetUsed() end end
+function M.Forget() wipe(tiles); wipe(triedAddon); if M._forgetUsed then M._forgetUsed() end end
 
 local function num(s, p, n)
   local v, m = 0, 1
@@ -48,6 +53,9 @@ end
 local function tileKey(tx, ty) return tx * 64 + ty end
 
 -- decode one tile -> { tx, ty, X1, Y1, vx, vy, vz, pa, ps, pn, pi, cx, cy, cz, nb, bucket }
+-- (a search in the background passes its tick: unpacking a big tile takes tens of ms, so it pauses
+-- inside that too)
+local liveTick
 local function decode(inst, tx, ty)
   local d = data(inst)
   local s = d and d.tiles[tx .. "_" .. ty]
@@ -71,6 +79,7 @@ local function decode(inst, tx, ty)
   local bucket = {}
   local BS = T / 16
   for k = 1, np do
+    if liveTick and k % 300 == 0 then liveTick() end
     local h = DEC[byte(s, p)]; p = p + 1
     local area, n = h % 4, floor(h / 4) + 3
     pa[k], ps[k], pn[k] = area, #pi + 1, n
@@ -445,26 +454,181 @@ function M.SpawnZ(inst, x, y)
 end
 
 local path
--- (the target's floor: opts.bz, else the spawn's height there (spwz); if that floor can't be reached, every floor)
+
+-- Places under the ground whose map is their own (Undercity): a target on that map is on the lower level, and so
+-- are you while the game shows you that map. [uiMap] = the height to look for the floor near (the nearest wins).
+M.UNDER = { [1458] = -45, [90] = -45, [998] = -45 }
+function M.FloorHint(map) return map and M.UNDER[map] or nil end
+-- the ground each of them lies under (world box of its map): a place there with no height known may be
+-- down below as well as up top
+M.UNDER_AREA = { [1458] = { i = 0, x0 = 1237.84, x1 = 1877.95, y0 = -86.18, y1 = 873.19 } }
+function M.UnderArea(inst, x, y)
+  for map, a in pairs(M.UNDER_AREA) do
+    if a.i == inst and x >= a.x0 and x <= a.x1 and y >= a.y0 and y <= a.y1 then return map end
+  end
+end
+
+-- polygons within r yd of a spot whose height is within dz of z, nearest first (the floor round a lift's shaft:
+-- the lift itself moves, so the mesh has a hole where it stands)
+function M.NearZ(inst, x, y, z, r, dz)
+  local tx, ty = tileOf(inst, x, y)
+  if not tx then return nil end
+  local t = getTile(inst, tx, ty)
+  if not t then return nil end
+  local BS = t.T / 16
+  local r0, q0 = floor((t.X1 - x) / BS), floor((t.Y1 - y) / BS)
+  local near = {}
+  for dr = -1, 1 do for dq = -1, 1 do
+    local rr, qq = r0 + dr, q0 + dq
+    if rr >= 0 and rr < 16 and qq >= 0 and qq < 16 then
+      for _, k in ipairs(t.bucket[rr * 16 + qq] or {}) do
+        if math.abs(t.cz[k] - z) <= dz then
+          local d = edgeDist(t, k, x, y)
+          if d <= r then near[#near + 1] = { tileKey(tx, ty) * 4096 + k, t, k, d } end
+        end
+      end
+    end
+  end end
+  if #near == 0 then return nil end
+  table.sort(near, function(a, b) return a[4] < b[4] end)
+  local res = {}
+  for k = 1, math.min(6, #near) do res[k] = near[k] end
+  return res
+end
+
+-- lifts (ForeverDB spf.Docks: a "Top" and a "Bottom" stop of one site - Undercity's three, Thunder Bluff's
+-- two, Gnomeregan's, the Searing Gorge scaffolds): the navmesh can't ride them, so a way between their levels
+-- is two walks joined at the lift
+M.LIFT_RIDE = 25                         -- a ride, in yards of walking
+local lifts
+local function liftList()
+  if lifts then return lifts end
+  local db = _G.ForeverDB
+  local docks = db and db.spf and db.spf.Docks
+  if not docks then return {} end
+  lifts = {}
+  local by = {}
+  for _, d in pairs(docks) do
+    if type(d) == "table" and type(d.site) == "string" and d.site:lower():find("lift", 1, true) and d.z
+      and (d.name == "Top" or d.name == "Bottom") then
+      local key = (d.map or -1) .. "|" .. d.site
+      local l = by[key]
+      if not l then l = { i = d.map, site = d.site }; by[key] = l; lifts[#lifts + 1] = l end
+      l[d.name == "Top" and "top" or "bot"] = { x = d.x, y = d.y, z = d.z }
+    end
+  end
+  for k = #lifts, 1, -1 do if not (lifts[k].top and lifts[k].bot) then table.remove(lifts, k) end end
+  return lifts
+end
+M.Lifts = liftList
+
+-- the way through a lift between the two ends' levels (az / bz: their heights, nil = not known) -> path, len, road share
+local function viaLift(inst, ax, ay, bx, by, opts)
+  local best
+  local cands = {}
+  for _, l in ipairs(liftList()) do
+    if l.i == inst then
+      local mid = (l.top.z + l.bot.z) / 2
+      local aLow = (opts.az and opts.az < mid) and true or false
+      local bLow = (opts.bz and opts.bz < mid) and true or false
+      if aLow ~= bLow then
+        local first, second = bLow and l.top or l.bot, bLow and l.bot or l.top
+        -- (only lifts near the end that is down below: the city it serves)
+        local lx, ly = bLow and bx or ax, bLow and by or ay
+        local d = sqrt((first.x - lx) ^ 2 + (first.y - ly) ^ 2)
+        if d < 700 then cands[#cands + 1] = { l = l, first = first, second = second, d = d, down = bLow } end
+      end
+    end
+  end
+  table.sort(cands, function(a, b) return a.d < b.d end)
+  for n = 1, math.min(3, #cands) do
+    local c = cands[n]
+    local f, s2 = c.first, c.second
+    local o1, o2 = {}, {}
+    for k, v in pairs(opts) do o1[k] = v; o2[k] = v end
+    o1.Bc = M.NearZ(inst, f.x, f.y, f.z, 15, 8); o1.bz = f.z
+    o2.Ac = M.NearZ(inst, s2.x, s2.y, s2.z, 15, 8); o2.az = s2.z
+    if o1.Bc and o2.Ac then
+      local p1, l1, r1 = path(inst, ax, ay, f.x, f.y, o1)
+      local p2, l2, r2
+      if p1 then p2, l2, r2 = path(inst, s2.x, s2.y, bx, by, o2) end
+      if p1 and p2 then
+        local len = l1 + l2 + M.LIFT_RIDE
+        if not best or len < best[2] then
+          local out = {}
+          for _, q in ipairs(p1) do out[#out + 1] = q end
+          out[#out].lift, out[#out].liftDown = c.l.site, c.down
+          for k, q in ipairs(p2) do if k > 1 or (q.x - out[#out].x) ^ 2 + (q.y - out[#out].y) ^ 2 > 1 then out[#out + 1] = q end end
+          best = { out, len, (r1 * l1 + r2 * l2) / math.max(1, l1 + l2) }
+        end
+      end
+    end
+  end
+  if best then return best[1], best[2], best[3] end
+end
+
+-- (the target's floor: opts.bz, else the spawn's height there (spwz); if that floor can't be reached, every
+-- floor. Ends on different levels of a place with lifts: through the lift when that is shorter.)
+local pathIn
 function M.Path(inst, ax, ay, bx, by, opts)
   opts = opts or {}
+  -- (no pcall round it: a coroutine can't pause inside one in the game's Lua)
+  liveTick = opts.tick
+  local p, len, rs = pathIn(inst, ax, ay, bx, by, opts)
+  liveTick = nil
+  return p, len, rs
+end
+function pathIn(inst, ax, ay, bx, by, opts)
+  local o = opts
   if opts.bz == nil then
     local z = M.SpawnZ(inst, bx, by)
     if z then
-      local o = {}
+      o = {}
       for k, v in pairs(opts) do o[k] = v end
       o.bz = z
-      local p, len, rs = path(inst, ax, ay, bx, by, o)
-      if p then return p, len, rs end
     end
+  end
+  if o.az or o.bz then
+    local lp, ll, lr = viaLift(inst, ax, ay, bx, by, o)
+    local d = o
+    if lp then
+      -- (the walk without the lift, when there is one at all - Undercity's sewers - only if it isn't far)
+      d = {}
+      for k, v in pairs(o) do d[k] = v end
+      d.maxNodes = math.min(o.maxNodes or M.MAX_NODES, 12000)
+    end
+    local p, len, rs = path(inst, ax, ay, bx, by, d)
+    if lp and (not p or ll < len) then return lp, ll, lr end
+    if p then return p, len, rs end
   end
   return path(inst, ax, ay, bx, by, opts)
 end
 
 path = function(inst, ax, ay, bx, by, opts)
   if not data(inst) then return nil end
-  local A = M.Candidates(inst, ax, ay, opts.az, opts.snap)
-  local Bc = M.Candidates(inst, bx, by, opts.bz, opts.snap)
+  -- (aLoose / bLoose: that end's height is only "down below" - every floor of that level counts, not the
+  -- one nearest a guessed height: Undercity's walkways, bridges and canals lie on several)
+  local function below(x, y, z)
+    local list = M.Candidates(inst, x, y, nil, opts.snap)
+    if not list then return nil end
+    local out = {}
+    for _, c in ipairs(list) do if c[2].cz[c[3]] < z + 25 then out[#out + 1] = c end end
+    if #out > 0 then return out end
+    return M.Candidates(inst, x, y, z, opts.snap)
+  end
+  local A = opts.Ac or (opts.aLoose and opts.az and below(ax, ay, opts.az)) or M.Candidates(inst, ax, ay, opts.az, opts.snap)
+  local Bc = opts.Bc or (opts.bLoose and opts.bz and below(bx, by, opts.bz)) or M.Candidates(inst, bx, by, opts.bz, opts.snap)
+  -- (aAbove / bAbove: that end is above this height - on the ground over a place under it - when known)
+  -- (none up there right at the spot - the top of a lift's shaft: the ground round it)
+  local function above(list, h, x, y)
+    if not (list and h) then return list end
+    local out = {}
+    for _, c in ipairs(list) do if c[2].cz[c[3]] >= h then out[#out + 1] = c end end
+    if #out > 0 then return out end
+    return M.NearZ(inst, x, y, h + 1000, opts.snap or 12, 1000) or list
+  end
+  if not opts.Ac then A = above(A, opts.aAbove, ax, ay) end
+  if not opts.Bc then Bc = above(Bc, opts.bAbove, bx, by) end
   if not A or not Bc then return nil end
   local goal = {}
   for _, c in ipairs(Bc) do goal[c[1]] = true end
@@ -493,11 +657,26 @@ path = function(inst, ax, ay, bx, by, opts)
   local cmin = math.min(cost[1], cost[2], cost[3])
   local g, came, via, nodeT, nodeP = {}, {}, {}, {}, {}
   local h = {}
-  local function est(t, k) return sqrt((t.cx[k] - bx) ^ 2 + (t.cy[k] - by) ^ 2) * cmin end
+  -- (costs run from where you come into a polygon to where you cross into the next - not centre to centre:
+  -- long, narrow polygons - bridges, walkways - made a centre-to-centre search pick the long way round)
+  local ex, ey = {}, {}
+  local function est(x, y) return sqrt((x - bx) ^ 2 + (y - by) ^ 2) * cmin end
+  -- where on a crossing (a1-a2) you'd step over it coming from (px, py): its nearest point (a yard in from
+  -- either end) - measured on Undercity / Tirisfal routes: shorter than centre-to-centre or a crossing's middle
+  local function crossAt(px, py, x1, y1, x2, y2)
+    local dx, dy = x2 - x1, y2 - y1
+    local L2 = dx * dx + dy * dy
+    if L2 < 0.01 then return x1, y1 end
+    local u = ((px - x1) * dx + (py - y1) * dy) / L2
+    local m = math.min(0.5, 1 / math.sqrt(L2))
+    if u < m then u = m elseif u > 1 - m then u = 1 - m end
+    return x1 + dx * u, y1 + dy * u
+  end
   local start = {}
   for _, c in ipairs(A) do
     g[c[1]], nodeT[c[1]], nodeP[c[1]], start[c[1]] = 0, c[2], c[3], true
-    push(h, c[1], est(c[2], c[3]))
+    ex[c[1]], ey[c[1]] = ax, ay
+    push(h, c[1], est(ax, ay))
   end
   local seen, closed = 0, {}
   local maxN = opts.maxNodes or M.MAX_NODES
@@ -509,20 +688,20 @@ path = function(inst, ax, ay, bx, by, opts)
       if goal[cur] then found = cur; break end
       seen = seen + 1
       if seen > maxN then return nil end
-      if opts.tick and seen % 200 == 0 then opts.tick() end
+      if opts.tick and seen % 50 == 0 then opts.tick() end
       local t, k = nodeT[cur], nodeP[cur]
       for _, e in ipairs(neighbours(t, k)) do
         local id, u, k2 = e[1], e[2], e[3]
         if not closed[id] then
-          local mx, my = (e[4] + e[6]) / 2, (e[5] + e[7]) / 2
-          local fromx, fromy = t.cx[k], t.cy[k]
+          local fromx, fromy = ex[cur], ey[cur]
+          local mx, my = crossAt(fromx, fromy, e[4], e[5], e[6], e[7])
           if not (opts.wall and (opts.wall(fromx, fromy, mx, my) or opts.wall(mx, my, u.cx[k2], u.cy[k2]))) then
-            local d1 = sqrt((mx - fromx) ^ 2 + (my - fromy) ^ 2)
-            local d2 = sqrt((u.cx[k2] - mx) ^ 2 + (u.cy[k2] - my) ^ 2)
-            local ng = g[cur] + d1 * cost[t.pa[k]] + d2 * cost[u.pa[k2]]
+            local ng = g[cur] + sqrt((mx - fromx) ^ 2 + (my - fromy) ^ 2) * cost[t.pa[k]]
             if not g[id] or ng < g[id] then
               g[id], came[id], via[id], nodeT[id], nodeP[id] = ng, cur, e, u, k2
-              push(h, id, ng + est(u, k2))
+              ex[id], ey[id] = mx, my
+              -- (the target's own polygon: the rest of the way to it, exactly)
+              push(h, id, ng + (goal[id] and sqrt((mx - bx) ^ 2 + (my - by) ^ 2) * cost[u.pa[k2]] or est(mx, my)))
             end
           end
         end
