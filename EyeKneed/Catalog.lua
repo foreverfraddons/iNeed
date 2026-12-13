@@ -449,7 +449,8 @@ function C:Build()
   return true
 end
 -- what EyeKneed learned in game changed: build again next time
-function C:Forget() built = nil; byService = {}; subs = {}; profs = {}; foodV, drinkV = {}, {}; names = nil; C.queries = nil; C.mail = nil end
+local dropsCache = {}
+function C:Forget() built = nil; wipe(dropsCache); byService = {}; subs = {}; profs = {}; foodV, drinkV = {}, {}; names = nil; C.queries = nil; C.mail = nil end
 
 -- ------------------------------------------------------------------ candidates
 local MAXC = 12
@@ -1085,11 +1086,20 @@ local function findDrop(item)
     local src = DB.drop and DB.drop[item] or {}
     local lv = I.player.level or 1
     local out, best = {}, 0
+    -- (user 2026-12-13: none at your level -> the ones above you, tagged with their level, rather than nothing)
+    local cap = lv + DROP_ABOVE
+    local lowest
+    for k = 1, #src - 1, 2 do
+      local n = type(src[k]) == "number" and D:NPC(src[k])
+      local minLv = n and (tonumber(n[3]) or 0)
+      if minLv and #D:Points("c" .. src[k]) > 0 and (not lowest or minLv < lowest) then lowest = minLv end
+    end
+    if lowest and lowest > cap then cap = lowest + 5 end
     for k = 1, #src - 1, 2 do
       local id, ch = src[k], src[k + 1] or 0
       local n = type(id) == "number" and D:NPC(id)
       local minLv, maxLv = n and tonumber(n[3]), n and tonumber(n[4])
-      if n and (minLv or 0) <= lv + DROP_ABOVE then
+      if n and (minLv or 0) <= cap then
         local pts = D:Points("c" .. id)
         if #pts > 0 then
           local pt, bd = pts[1], nil
@@ -1122,7 +1132,20 @@ local function findDrop(item)
 end
 C.FindDrop = findDrop
 -- what drops an item at all (any level), for the "Nothing for your level" line
-function C.DropsAny(item) local s = D.db.drop and D.db.drop[item]; return s ~= nil and #s > 0 end
+-- (user 2026-12-13: "if there is not known location for kill based drops for an item don't show it at all" - only
+-- creatures with a spot count)
+function C.DropsAny(item)
+  local v = dropsCache[item]
+  if v ~= nil then return v end
+  v = false
+  local s = D.db.drop and D.db.drop[item] or {}
+  for k = 1, #s - 1, 2 do
+    local id = s[k]
+    if type(id) == "number" and (D.db.spw["c" .. id] or (D.db.spm and D.db.spm["c" .. id])) and not C.Gone(id) then v = true break end
+  end
+  dropsCache[item] = v
+  return v
+end
 
 -- ------------------------------------------------------------------ queries
 -- everything you can ask for by name (the six quick ones first)
@@ -1388,8 +1411,7 @@ function C.BuyQuery(id)
   return q("item" .. id, "Buy: " .. C.ItemName(id), itemIcon(id), findItem(id), { itemID = id, spec = { kind = "item", id = id } })
 end
 function C.DropQuery(id)
-  local drops = D.db.drop and D.db.drop[id]
-  if not (drops and #drops > 0) then return nil end
+  if not C.DropsAny(id) then return nil end
   return q("drop" .. id, "Kill for: " .. C.ItemName(id), itemIcon(id), findDrop(id),
     { itemID = id, spec = { kind = "drop", id = id }, kw = "farm drop loot kill", info = function()
       return { ("Creatures up to level %d (yours + %d) that drop it - the nearest with the best chance first."):format((I.player.level or 1) + DROP_ABOVE, DROP_ABOVE) }

@@ -191,11 +191,12 @@ function R.Sources(item, light)
   local cls = it and tonumber(it[5])
   if cls ~= 7 and cls ~= 5 then if pools then pools.kind = "fish"; return pools end; return out end
   local lv = I.player.level or 1
+  local cap = lv + ABOVE
   local byKey = {}
   -- (chance per 10000; for rare materials - pearls, gems, essences - what counts is relative to the best source)
   local function add(key, ch, prof, n)
     local lo, hi = n and tonumber(n[3]) or 1, n and tonumber(n[4]) or 1
-    if lo > lv + ABOVE or not db.spw[key] then return end
+    if lo > cap or not db.spw[key] then return end
     local s = byKey[key]
     if s then
       s.w = s.w + ch / 10000
@@ -230,6 +231,18 @@ function R.Sources(item, light)
     return n >= 3
   end
   for _, c in ipairs(cands) do if c[2] > best and outside(c[1]) then best = c[2] end end
+  -- (user 2026-12-13 "Medium leather not showing routes": nothing at your level -> the lowest ones there are, with
+  -- their level shown, instead of no route at all)
+  local lowest
+  local function low(id)
+    local n = type(id) == "number" and db.spw["c" .. id] and D:NPC(id)
+    local lo = n and (tonumber(n[3]) or 1)
+    if lo and (not lowest or lo < lowest) then lowest = lo end
+  end
+  for _, c in ipairs(cands) do low(c[1]) end
+  local skl = skin and skin[item]
+  for k = 1, #(skl or {}) - 1, 2 do low(skl[k]) end
+  if lowest and lowest > cap then cap = lowest + 5 end
   local min = math.max(KILL_FLOOR, best * 0.1)
   for _, c in ipairs(cands) do
     if c[2] >= min or (c[2] == 0 and best == 0) then add("c" .. c[1], c[2], c[3], D:NPC(c[1])) end
