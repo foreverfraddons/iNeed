@@ -297,8 +297,14 @@ local function buildAsk()
   end
   ask:Hide()
 end
+-- a dungeon's "route": no loop to walk - EyeKneed takes you to its entrance and says who to kill inside
+function U.ToDungeon(route)
+  I:Print(("%s: kill %s inside %s - taking you to the entrance."):format(I.Catalog.ItemName(route.item), R.KillNames(route), route.zoneName))
+  I:Go({ key = "dng:" .. route.dungeon, name = route.zoneName .. " (entrance)", pt = R.Pt(route, 1), sure = true }, "guide", true)
+end
 function U.Ask(route)
   if not route then return end
+  if route.dungeon then return U.ToDungeon(route) end
   if not ask then buildAsk() end
   ask.base, ask.route, ask.extra = route, route, {}
   ask.extras = R.Extras and R.Extras(route) or {}
@@ -604,6 +610,7 @@ end)
 
 -- U.Start(route, { { item, n }, ... }) - or the old U.Start(route, item, n); no goals = farm until you end it
 function U.Start(route, goalItem, n)
+  if route and route.dungeon then return U.ToDungeon(route) end
   if R.Finish then R.Finish(route) end
   if run then U.Finish("replaced", true) end
   local goals

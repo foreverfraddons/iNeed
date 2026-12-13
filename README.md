@@ -21,3 +21,8 @@ and the farm icon (farm list, right-click: Where) - each only when that way appl
 Data bars: EyeKneed registers a LibDataBroker launcher named "EyeKneed" (its icon; left-click the list,
 right-click stop / farm list, shift-click show / hide the button), so it can sit in EllesmereUI DataBars'
 "Broker Plugin" block, Titan Panel, ChocolateBar and the like. The text shows a running route's goals.
+
+Creature drops: every item that drops from (or is skinned from) creatures with a known spot has a "Farm" row
+with routes, like ores and herbs - camps per zone (a lone named or rare creature counts), and creatures inside a
+dungeon or raid as one entry per instance that takes you to its entrance and names who to kill. There are no
+separate "Kill for" rows.

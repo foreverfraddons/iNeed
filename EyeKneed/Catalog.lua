@@ -449,6 +449,15 @@ function C:Build()
   return true
 end
 -- what EyeKneed learned in game changed: build again next time
+-- a creature that drops it (and has a spot) - the drop list is creature / chance pairs
+local function dropper(DB, id)
+  local d = DB.drop and DB.drop[id] or {}
+  for k = 1, #d - 1, 2 do
+    local c = d[k]
+    if type(c) == "number" and (DB.spw["c" .. c] or (DB.spm and DB.spm["c" .. c])) then return true end
+  end
+  return false
+end
 function C:Forget() built = nil; byService = {}; subs = {}; profs = {}; foodV, drinkV = {}, {}; names = nil; C.queries = nil; C.mail = nil end
 
 -- ------------------------------------------------------------------ candidates
@@ -1265,8 +1274,7 @@ local function buildNames()
       names[#names + 1] = { n[1]:lower(), id }
     end
   end
-  -- items you can buy, and crafting materials that drop from something (their farming routes - Routes.lua; the
-  -- other drops are left out since "Kill for" went, 2026-12-13)
+  -- items you can buy, and items that drop from creatures with a known spot (their Farm row - Routes.lua)
   local seen = {}
   for id in pairs(DB.vend or {}) do
     local it = DB.item and DB.item[id]
@@ -1274,8 +1282,7 @@ local function buildNames()
   end
   for id in pairs(DB.drop or {}) do
     local it = not seen[id] and DB.item and DB.item[id]
-    local cls = it and tonumber(it[5])
-    if it and it[1] and (cls == 7 or cls == 5) then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
+    if it and it[1] and dropper(DB, id) then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
   end
   -- what recipes make (bars, cloth, transmutes ...)
   for _, id in pairs(DB.smake or {}) do
@@ -1339,9 +1346,8 @@ function C.BuyQuery(id)
   if not (D.db.vend and D.db.vend[id]) or not C.Sold(id) then return nil end
   return q("item" .. id, "Buy: " .. C.ItemName(id), itemIcon(id), findItem(id), { itemID = id, spec = { kind = "item", id = id } })
 end
--- (user 2026-12-13: "scrap the entire addon for 'kill for' list items" - far too many items that don't really
--- drop off enemies cluttered the search. Gone; a saved favourite of one is skipped. Creature materials still have
--- their Farm row - Routes.lua - built from real drop / skinning chances.)
+-- (user 2026-12-13: no "Kill for" rows - every item that really drops from creatures has a Farm row instead
+-- (Routes.lua, real drop / skinning chances, routes like every other farm). A saved favourite of one is skipped.)
 function C.DropQuery() return nil end
 function C.NpcQuery(id)
   local n = D:NPC(id)

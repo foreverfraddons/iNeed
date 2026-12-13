@@ -66,9 +66,12 @@ function F.Plan()
       local ok, list = pcall(Rt.Build, e.item)
       list = ok and list or {}
       local areas, top, why = {}, 0, nil
+      local dungeons = {}
       for _, r in ipairs(list) do
         local can, w = Rt.Need(r)
-        if can then
+        if r.dungeon then
+          dungeons[#dungeons + 1] = r.zoneName          -- (no loop to plan: listed, Where leads to the entrance)
+        elseif can then
           local fit = 1 / (1 + Rt.LevelMiss(r, lvl))
           local v = (r.score or 0) * fit
           if not areas[r.area] or v > areas[r.area].v then areas[r.area] = { route = r, v = v } end
@@ -82,7 +85,8 @@ function F.Plan()
         byItem[e.item] = areas
         want[#want + 1] = { item = e.item, n = n }
       else
-        cant[#cant + 1] = { item = e.item, why = (#list == 0) and "no farming spots known" or why or "nothing you can do yet" }
+        cant[#cant + 1] = { item = e.item, why = (#dungeons > 0 and ("only inside " .. table.concat(dungeons, ", ", 1, math.min(3, #dungeons)) .. " - Where takes you there"))
+          or (#list == 0) and "no farming spots known" or why or "nothing you can do yet" }
       end
     end
   end

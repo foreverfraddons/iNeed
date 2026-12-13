@@ -186,10 +186,9 @@ function R.Sources(item, light)
     pools = out
     out = { kind = nil }
   end
-  -- creatures: only for crafting materials (trade goods, reagents) - not every item that drops somewhere
-  local it = db.item and db.item[item]
-  local cls = it and tonumber(it[5])
-  if cls ~= 7 and cls ~= 5 then if pools then pools.kind = "fish"; return pools end; return out end
+  -- creatures: every item that drops from (or is skinned from) creatures with known spots gets its farming routes
+  -- (user 2026-12-13: "all items that DO drop from creatures should have routes to farm them just like everything
+  -- else") - the chance floors below keep out the ones that only drop by fluke
   local lv = I.player.level or 1
   local cap = lv + ABOVE
   local byKey = {}
@@ -532,7 +531,8 @@ local function camps(pts)
     local sx, sy, sw = 0, 0, 0
     for _, i in ipairs(list) do local p = pts[i]; sx, sy, sw = sx + p[1] * p[4], sy + p[2] * p[4], sw + p[4] end
     if sw > 0 then list = around(sx / sw, sy / sw) end
-    if #list < CAMP_MIN then break end
+    -- (a zone with no proper camp still gets its best little one: a named creature, a rare - 2026-12-13)
+    if #list == 0 or (#list < CAMP_MIN and #out > 0) then break end
     local members = {}
     for _, i in ipairs(list) do used[i] = true; members[#members + 1] = pts[i] end
     out[#out + 1] = members
@@ -1028,7 +1028,9 @@ function R.Build(item, extra)
         local r = 22
         local stops = merge(members, r)
         while #stops > CAMP_STOPS do r = r * 1.3; stops = merge(members, r) end
-        if #stops >= 2 then
+        -- (one stop is fine: a rare or named creature standing in one place - user 2026-12-13 "all items that DO
+        -- drop from creatures should have routes")
+        if #stops >= 1 then
           stops = R.Tour(stops)
           local len = #stops > 2 and loopLen(stops) or (#stops == 2 and 2 * dist(stops[1], stops[2]) or 0)
 
@@ -1063,6 +1065,44 @@ function R.Build(item, extra)
           out[#out + 1] = route
         end
       end
+    end
+    -- creatures inside dungeons / raids: one "route" per instance - its entrance is where EyeKneed takes you, the
+    -- creatures to kill inside are listed (ForeverDB spf.Entrances = { [instance map] = { map, x, y, name } })
+    local ent = DB().spf and DB().spf.Entrances or {}
+    local wld = D:World()
+    local byInst, iorder = {}, {}
+    for _, src in ipairs(srcs) do
+      for _, g in ipairs(DB().spw[src.key] or {}) do
+        local inst = g[1]
+        local e = not wld[inst] and ent[inst]
+        if e and e.map and e.x then
+          local d = byInst[inst]
+          if not d then d = { e = e, w = 0, cs = {}, n = 0 }; byInst[inst] = d; iorder[#iorder + 1] = inst end
+          local n = math.floor((#g - 1) / 2)
+          d.n = d.n + n
+          d.w = d.w + src.w * n
+          d.cs[src.key] = (d.cs[src.key] or 0) + n
+          if src.lo and (not d.lo or src.lo < d.lo) then d.lo = src.lo end
+          if src.hi and (not d.hi or src.hi > d.hi) then d.hi = src.hi end
+          if src.elite then d.elite = true end
+        end
+      end
+    end
+    for _, inst in ipairs(iorder) do
+      local d = byInst[inst]
+      local keys = {}
+      for key in pairs(d.cs) do keys[#keys + 1] = key end
+      table.sort(keys, function(a, b) return d.cs[a] > d.cs[b] end)
+      local z = R.ZoneAt(d.e.map, d.e.x, d.e.y)
+      local route = {
+        id = item .. ":dng" .. inst, item = item, area = "dng" .. inst, inst = d.e.map, ui = z and z.ui, dungeon = inst,
+        zone = d.e.name .. " (dungeon)", zoneName = d.e.name, camp = true, span = 0, len = 0, spots = d.n,
+        stops = { { x = d.e.x, y = d.e.y, n = 1, w = d.w } }, weight = d.w, kind = srcs.kind, lo = d.lo, hi = d.hi,
+        elite = true, keys = keys, counts = d.cs, rec = false,
+      }
+      -- (after the open world's camps: a dungeon run is a longer trip)
+      route.score = d.w * 1000 / 900 * math.min(1, d.n / 10) * 0.5
+      out[#out + 1] = route
     end
     table.sort(out, function(a, b) return a.score > b.score end)
     routeCache[ck] = out
@@ -1298,11 +1338,28 @@ local function candOf(route, here)
   c.tags[#c.tags + 1] = route.camp and (I.Yards(math.max(route.span, 40)) .. " across") or (I.Yards(route.len) .. " loop")
   if route.rec then c.tags[#c.tags + 1] = "guides' pick" end
   if not ok then c.tags[#c.tags + 1] = why; c.cant = true end
+  if route.dungeon then
+    c.name = route.zoneName .. " (dungeon)"
+    c.tags = { "dungeon", "kill: " .. R.KillNames(route) }
+    if not ok then c.tags[#c.tags + 1] = why; c.cant = true end
+    c.note = "Kill " .. R.KillNames(route) .. " inside - EyeKneed takes you to the entrance."
+    return c
+  end
   c.note = (route.rec and "|TInterface\\COMMON\\FavoritesIcon:12|t " or "") .. (route.camp and
-    (route.spots .. " creatures in " .. I.Yards(math.max(route.span, 40))) or (R.RealStops(route) .. " stops, " .. I.Yards(route.len) .. " loop"))
+    (route.spots .. (route.spots == 1 and " creature in " or " creatures in ") .. I.Yards(math.max(route.span, 40))) or (R.RealStops(route) .. " stops, " .. I.Yards(route.len) .. " loop"))
   return c
 end
 R.CandOf = candOf
+-- the creatures a route is for, by name, most first ("Venoxis, Razzashi Serpent")
+function R.KillNames(route, max)
+  local t = {}
+  for _, key in ipairs(route.keys or {}) do
+    local n = D:NPC(tonumber(key:sub(2)))
+    if n and n[1] then t[#t + 1] = n[1] end
+    if #t >= (max or 3) then break end
+  end
+  return #t > 0 and table.concat(t, ", ") or "the creatures"
+end
 function R.Cands(item, here)
   local out = {}
   for _, route in ipairs(R.Build(item)) do out[#out + 1] = candOf(route, here) end
