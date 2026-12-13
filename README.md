@@ -17,3 +17,7 @@ zones that fit your level and give the most nearby, gathers herbs and ores of on
 the legs nearest-next; Start runs them one after another. "Where" shows every place for a thing with its zone
 level. Beside each material: a gold coin (auction house: shopping list, right-click goes to the auction house)
 and the farm icon (farm list, right-click: Where) - each only when that way applies.
+
+Data bars: EyeKneed registers a LibDataBroker launcher named "EyeKneed" (its icon; left-click the list,
+right-click stop / farm list, shift-click show / hide the button), so it can sit in EllesmereUI DataBars'
+"Broker Plugin" block, Titan Panel, ChocolateBar and the like. The text shows a running route's goals.

@@ -761,7 +761,9 @@ local function anchorMenu()
   -- (its own spot when you gave it one in the layout mode; else it hangs on the button)
   if look().menuAt then
     T.Place(menu, look().menuAt, "CENTER", 0, 80)
-  elseif btn and btn:IsShown() and btn:GetCenter() then
+  elseif (M.from or btn) and (M.from or btn):IsShown() and (M.from or btn):GetCenter() then
+    -- (opened from a data bar block - EllesmereUI DataBars, Titan ...: it hangs on that block - Broker.lua)
+    local btn = M.from or btn
     local _, cy = btn:GetCenter()
     local cx = btn:GetCenter()
     local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
@@ -773,6 +775,7 @@ local function anchorMenu()
   else
     menu:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
   end
+  M.from = nil
 end
 
 -- ------------------------------------------------------------------ the look (settings)
