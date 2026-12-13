@@ -160,8 +160,6 @@ function K.Ways(item)
   end
   local m = K.Made(item)
   if m then out[#out + 1] = { "make", "made: " .. K.Prof(m[1]) } end
-  local drop = D:Table("drop")
-  if not (I.Routes and I.Routes.Has(item)) and drop and drop[item] then out[#out + 1] = { "drop", "drops from creatures" } end
   -- (skinned from creatures that have no route: in dungeons, rare)
   local sk = D:Table("skin")
   sk = sk and sk[item]
