@@ -345,7 +345,11 @@ local function build()
     r.farm = iconBtn(r, nil, function(b, button)
       if not (r.item and I.Farm) then return end
       if button == "RightButton" then I.Routes.ShowList(r.item)
-      else I.Farm.Add(r.item, math.max(1, (r.need or 1) - bagCount(r.item))); I.Farm.Open() end
+      else
+        -- (what's missing; nothing missing: 20 more - T-0018 had x1 when you already had enough)
+        local miss = (r.need or 1) - bagCount(r.item)
+        I.Farm.Add(r.item, miss > 0 and miss or 20); I.Farm.Open()
+      end
     end, function(b)
       GameTooltip:AddLine("Farm it", 0.3, 0.82, 0.77)
       GameTooltip:AddLine("Click: put what's missing on your farm list (one route for the whole list).", 0.85, 0.85, 0.85)

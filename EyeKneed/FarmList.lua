@@ -39,18 +39,21 @@ function F.List() return db() end
 function F.Find(item) for i, e in ipairs(db()) do if e.item == item then return e, i end end end
 function F.Add(item, want)
   if not item then return end
-  want = math.max(1, want or 20)
+  want = math.max(0, want or 20)
   local e = F.Find(item)
-  if e then e.want = math.max(e.want, want) else db()[#db() + 1] = { item = item, want = want } end
+  if e then e.want = (e.want == 0 or want == 0) and 0 or math.max(e.want, want) else db()[#db() + 1] = { item = item, want = want } end
   F.plan = nil
   changed()
-  I:Print(("Farm list: |cffe0b04a%s|r x%d."):format(itemName(item), (F.Find(item)).want))
+  local w = (F.Find(item)).want
+  I:Print(("Farm list: |cffe0b04a%s|r %s."):format(itemName(item), w == 0 and "(no goal - as many as you like)" or ("x" .. w)))
 end
 function F.Remove(item) local _, i = F.Find(item); if i then table.remove(db(), i); F.plan = nil; changed() end end
-function F.SetWant(item, n) local e = F.Find(item); if e then e.want = math.max(1, n); F.plan = nil; changed() end end
+function F.SetWant(item, n) local e = F.Find(item); if e then e.want = math.max(0, n); F.plan = nil; changed() end end
 function F.Clear() wipe(db()); F.plan = nil; changed() end
 -- still to get (what's in your bags counts)
-function F.Missing(e) return math.max(0, e.want - bagCount(e.item)) end
+-- (want 0 = no goal: farm it until you end the route yourself - T-0018)
+function F.NoGoal(e) return e.want == 0 end
+function F.Missing(e) if e.want == 0 then return math.huge end return math.max(0, e.want - bagCount(e.item)) end
 
 -- ------------------------------------------------------------------ planning
 -- { legs = { { route, goals = { {item, n} }, area, zone, levels }, ... }, cant = { { item, why } } }
@@ -175,8 +178,11 @@ function F.StartLeg(k)
     if n > 0 then goals[#goals + 1] = { g[1], n } end
   end
   if #goals == 0 then return F.StartLeg(k + 1) end
-  I:Print(("Farm list: leg %d / %d - %s."):format(k, #p.legs, leg.route.zone))
-  I.Run.Start(leg.route, goals)
+  -- (anything on this leg with no goal: the leg runs until you end it)
+  local endless = false
+  for _, g in ipairs(goals) do if g[2] == math.huge then endless = true end end
+  I:Print(("Farm list: leg %d / %d - %s%s."):format(k, #p.legs, leg.route.zone, endless and " (no goal - end it when you like)" or ""))
+  I.Run.Start(leg.route, (not endless) and goals or nil)
 end
 function F.Start()
   local p = F.plan or F.Plan()
@@ -238,7 +244,7 @@ local function build()
     r.icon:SetPoint("LEFT", 4, 0)
     r.name = T.Text(r, 11, T.c.text)
     r.name:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
-    r.name:SetPoint("RIGHT", r, "RIGHT", -200, 0)
+    r.name:SetPoint("RIGHT", r, "RIGHT", -218, 0)
     r.name:SetJustifyH("LEFT")
     r.name:SetWordWrap(false)
     r.x = T.Button(r, "x", 20, 18)
@@ -252,17 +258,18 @@ local function build()
     r.plus = T.Button(r, "+", 20, 18)
     r.plus:SetPoint("RIGHT", r.where, "LEFT", -6, 0)
     r.num = T.Text(r, 11, T.c.gold)
-    r.num:SetWidth(56)
+    r.num:SetWidth(74)
     r.num:SetJustifyH("CENTER")
     r.num:SetPoint("RIGHT", r.plus, "LEFT", -1, 0)
     r.minus = T.Button(r, "-", 20, 18)
     r.minus:SetPoint("RIGHT", r.num, "LEFT", -1, 0)
-    r.minus.tip, r.plus.tip = "5 fewer (Shift: 20)", "5 more (Shift: 20)"
+    r.minus.tip, r.plus.tip = "5 fewer (Shift: 20) - down to 0 = no goal", "5 more (Shift: 20)"
     local function step(sign)
       local e = r.item and F.Find(r.item)
       if not e then return end
       local by = IsShiftKeyDown and IsShiftKeyDown() and 20 or 5
-      F.SetWant(r.item, math.max(1, e.want + sign * by))
+      -- (down to 0 = no goal; from 0 up starts at 5 / 20)
+      F.SetWant(r.item, math.max(0, e.want + sign * by))
     end
     r.minus:SetScript("OnClick", function() step(-1) end)
     r.plus:SetScript("OnClick", function() step(1) end)
@@ -298,7 +305,8 @@ local function build()
         local have = bagCount(e.item)
         r.icon:SetTexture(R().ItemIcon(e.item))      -- (the item's own icon - T-0016)
         r.name:SetText(itemName(e.item))
-        r.num:SetText(("|cff%s%d|r/%d"):format(have >= e.want and "4fd1c5" or "e0b04a", have, e.want))
+        if e.want == 0 then r.num:SetText(("|cffe0b04a%d|r/no goal"):format(have))
+        else r.num:SetText(("|cff%s%d|r/%d"):format(have >= e.want and "4fd1c5" or "e0b04a", have, e.want)) end
         r:Show()
       else
         r:Hide()
@@ -316,7 +324,7 @@ local function build()
     if p then
       for k, l in ipairs(p.legs) do
         local names = {}
-        for _, g in ipairs(l.goals) do names[#names + 1] = g[2] .. " " .. itemName(g[1]) end
+        for _, g in ipairs(l.goals) do names[#names + 1] = (g[2] == math.huge and "all you can of" or g[2]) .. " " .. itemName(g[1]) end
         local lt = R().LevelText(l.route)
         local _, d = R().Entry(l.route, D:PlayerPos())
         t[#t + 1] = ("%s%d. |cffe0b04a%s|r%s - %s  |cff9a9a9a(%d stops, %s%s)|r"):format(p.running and p.at == k and "> " or "", k, l.route.zone,
