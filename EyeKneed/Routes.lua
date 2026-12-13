@@ -844,7 +844,9 @@ function R.RefineList(list)
         -- (re-sorted after each one, so the best stays on top as they come in)
         table.sort(j.list, function(a, b) return a.score > b.score end)
         local w = R.Window and R.Window()
-        if w and w:IsShown() and w.list == j.list and w.Paint then pcall(w.Paint, w) end
+        if w and w:IsShown() and w.item and j.route and j.route.item == w.item and w.Paint then
+          w.list = R.Ordered(w.list, D:PlayerPos()); pcall(w.Paint, w)
+        end
         if not still and I.Fire then pcall(I.Fire, I, "IN_ROUTES_MESHED") end
       end
     end)
@@ -1377,18 +1379,25 @@ function R.KillNames(route, max)
   end
   return #t > 0 and table.concat(t, ", ") or "the creatures"
 end
+-- the order routes are offered in, everywhere (the Farm row, the routes window): the one for you first - one you can
+-- do, nearest, at your level - then the best of the rest (user 2026-12-13, T-0017: "should be prioritizing nearest
+-- farm area", not most per yard walked). Yield only breaks near-ties: a route twice as good counts as 1/3 nearer.
+local function rank(route, here)
+  local _, d = R.Entry(route, here)
+  local ok = R.Need(route)
+  local miss = R.LevelMiss(route)
+  return (ok and 0 or 1e7) + (d and d / (1 + math.min(route.score or 0, 40) / 40) * (1 + miss * 0.5) or (5e6 - (route.score or 0)))
+    + miss * 600 + (route.dungeon and 2e6 or 0)
+end
+function R.Ordered(list, here)
+  local out, key = {}, {}
+  for _, r in ipairs(list or {}) do out[#out + 1] = r; key[r] = rank(r, here) end
+  table.sort(out, function(a, b) return key[a] < key[b] end)
+  return out
+end
 function R.Cands(item, here)
   local out = {}
-  for _, route in ipairs(R.Build(item)) do out[#out + 1] = candOf(route, here) end
-  -- (the one for you first: doable, on your continent, near - then the best of the rest)
-  local best = {}
-  for k, c in ipairs(out) do
-    local miss = R.LevelMiss(c.route)
-    local s = (c.cant and 1e7 or 0) + (c.dist and c.dist / (1 + c.route.score / 20) * (1 + miss * 0.5) or (5e6 - c.route.score))
-      + miss * 600
-    best[c] = s
-  end
-  table.sort(out, function(a, b) return best[a] < best[b] end)
+  for _, route in ipairs(R.Ordered(R.Build(item), here)) do out[#out + 1] = candOf(route, here) end
   return out
 end
 function R.FarmQuery(item)
@@ -1398,7 +1407,7 @@ function R.FarmQuery(item)
     spec = { kind = "farm", id = item }, kw = "farm route gather mine herb", farm = true,
     find = function(here) return R.Cands(item, here) end,
     buttons = {
-      way = { label = "Routes", tip = "Every route for " .. name .. ", best first.", fn = function(c) R.ShowList(item) end },
+      way = { label = "Routes", tip = "Every route for " .. name .. ", nearest at your level first.", fn = function(c) R.ShowList(item) end },
       guide = { label = "Start", tip = "Set a goal, then go: EyeKneed takes you to the route and leads you round it.",
         fn = function(c) if c and c.route and I.Run then I.Run.Ask(c.route) end end },
     },
@@ -1521,7 +1530,7 @@ local function build()
     end
     local n = #self.list
     self.foot:SetText(n == 0 and "No routes known for this yet." or
-      (n .. (n == 1 and " route" or " routes") .. ", best first (most to gather per yard walked). |TInterface\\COMMON\\FavoritesIcon:12|t = farming guides' pick."
+      (n .. (n == 1 and " route" or " routes") .. ", nearest at your level first. |TInterface\\COMMON\\FavoritesIcon:12|t = farming guides' pick."
         .. (n > ROWS and "  Scroll for more." or "")))
   end
   win:Hide()
@@ -1529,7 +1538,7 @@ end
 function R.ShowList(item)
   if not win then build() end
   win.item = item
-  win.list = R.Build(item)
+  win.list = R.Ordered(R.Build(item), D:PlayerPos())
   win.offset = 0
   win.icon:SetTexture(R.ItemIcon(item))
   win.title:SetText("Routes: " .. itemName(item))

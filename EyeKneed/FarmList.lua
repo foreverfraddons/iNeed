@@ -28,7 +28,7 @@ function F.KindIcon(item)
   local ok, s = pcall(R().Sources, item, true)
   local k = ok and s and s.kind
   return k == "mining" and "Interface\\Icons\\Trade_Mining" or k == "herb" and "Interface\\Icons\\INV_Misc_Flower_02"
-    or k == "skin" and "Interface\\Icons\\INV_Misc_Pelt_Wolf_01" or k == "fish" and "Interface\\Icons\\Trade_Fishing"
+    or k == "skin" and "Interface\\Icons\\Ability_Hunter_Beastcall" or k == "fish" and "Interface\\Icons\\Trade_Fishing"
     or k == "clam" and "Interface\\Icons\\INV_Misc_Shell_03" or k == "pickup" and "Interface\\Icons\\INV_Misc_Bag_10"
     or "Interface\\Icons\\Ability_DualWield"
 end
@@ -296,7 +296,7 @@ local function build()
       if e then
         shown = i
         local have = bagCount(e.item)
-        r.icon:SetTexture(F.KindIcon(e.item))
+        r.icon:SetTexture(R().ItemIcon(e.item))      -- (the item's own icon - T-0016)
         r.name:SetText(itemName(e.item))
         r.num:SetText(("|cff%s%d|r/%d"):format(have >= e.want and "4fd1c5" or "e0b04a", have, e.want))
         r:Show()
