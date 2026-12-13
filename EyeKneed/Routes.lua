@@ -274,7 +274,13 @@ function R.Sources(item, light)
     -- (killing is the way when anything drops it; skinning when only skinning gives it; clams alone = clams)
     local kinds = {}
     for _, s in ipairs(out) do kinds[s.prof] = true end
-    out.kind = kinds.kill and "kill" or kinds.skin and "skin" or kinds.clam and "clam" or "pickup"
+    -- (leather, hides, scales: skinning gives them far more than a kill drops them - a skinning route then, which
+    -- needs Skinning; user 2026-12-13 "Skinning routes not work properly")
+    local wk, ws = 0, 0
+    for _, s in ipairs(out) do
+      if s.prof == "kill" then wk = wk + s.w elseif s.prof == "skin" then ws = ws + s.w end
+    end
+    out.kind = (kinds.skin and ws > wk * 2) and "skin" or kinds.kill and "kill" or kinds.skin and "skin" or kinds.clam and "clam" or "pickup"
   end
   if #out == 0 and pools then pools.kind = "fish"; return pools end
   return out
@@ -1060,6 +1066,11 @@ function R.Build(item, extra)
             span = math.floor(span * 2), stops = stops, len = len, spots = #members, weight = w, kind = srcs.kind,
             skill = skill, lo = lo, hi = hi, elite = elite, keys = keys, counts = cs, rec = guides[e.z.name] or false,
           }
+          -- every creature's own spot: EverArrow follows them like a quest's kill objective (closest first, the
+          -- killed / empty ones wait for their respawn) and puts them on the minimap - Run.lua
+          local mobs = {}
+          for _, p in ipairs(members) do mobs[#mobs + 1] = { p[1], p[2], p[3].key, p[3].name } end
+          route.mobs = mobs
           -- (drop chance packed in a small walk; a camp of a handful of creatures runs dry while they respawn)
           route.score = w * 1000 / (len + 300) * math.min(1, #members / 10) * (route.rec and 1.3 or 1) * (elite and 0.6 or 1)
           out[#out + 1] = route
@@ -1315,6 +1326,12 @@ function R.LevelMiss(route, lvl)
   local lo, hi = R.Levels(route)
   if not lo then return 0 end
   if lvl < lo - 2 then return (lo - 2 - lvl) * 3 end       -- (creatures well above you)
+  -- (creature camps: the ones at your level first - user 2026-12-13 "not displaying them closest/best for current
+  -- level"; a zone's gathering loop only counts once it's long past)
+  if route.camp then
+    if lvl > hi + 2 then return (lvl - hi - 2) * 1.0 end
+    return 0
+  end
   if lvl > hi + 8 then return (lvl - hi - 8) * 0.5 end     -- (long past it: grey, but safe)
   return 0
 end
@@ -1366,8 +1383,9 @@ function R.Cands(item, here)
   -- (the one for you first: doable, on your continent, near - then the best of the rest)
   local best = {}
   for k, c in ipairs(out) do
-    local s = (c.cant and 1e7 or 0) + (c.dist and c.dist / (1 + c.route.score / 20) or (5e6 - c.route.score))
-      + R.LevelMiss(c.route) * 400
+    local miss = R.LevelMiss(c.route)
+    local s = (c.cant and 1e7 or 0) + (c.dist and c.dist / (1 + c.route.score / 20) * (1 + miss * 0.5) or (5e6 - c.route.score))
+      + miss * 600
     best[c] = s
   end
   table.sort(out, function(a, b) return best[a] < best[b] end)
@@ -1598,9 +1616,9 @@ function drawMapNow()
       local d = wm.dots[nd]
       if not d then
         d = wm.frame:CreateTexture(nil, "OVERLAY", nil, 7)
-        d:SetTexture("Interface\\COMMON\\Indicator-Gray")
         wm.dots[nd] = d
       end
+      d:SetTexture("Interface\\COMMON\\Indicator-Gray")
       local cur = i == here
       local sz = route.stops[i].via and size * 0.5 or size
       d:SetSize(cur and size * 1.6 or sz, cur and size * 1.6 or sz)
@@ -1608,6 +1626,27 @@ function drawMapNow()
       d:ClearAllPoints()
       d:SetPoint("CENTER", canvas, "TOPLEFT", p[1] * cw, -p[2] * ch)
       d:Show()
+    end
+  end
+  -- (a creature camp: every creature's spot too - small red dots, like a quest's kill area)
+  if route.mobs then
+    local ms = math.max(5, 7 / scale)
+    for _, m in ipairs(route.mobs) do
+      local x, y = D:OnMap({ i = route.inst, x = m[1], y = m[2] }, map, true)
+      if x then
+        nd = nd + 1
+        local d = wm.dots[nd]
+        if not d then
+          d = wm.frame:CreateTexture(nil, "OVERLAY", nil, 7)
+          wm.dots[nd] = d
+        end
+        d:SetTexture("Interface\\COMMON\\Indicator-Red")
+        d:SetVertexColor(1, 1, 1)
+        d:SetSize(ms, ms)
+        d:ClearAllPoints()
+        d:SetPoint("CENTER", canvas, "TOPLEFT", x * cw, -y * ch)
+        d:Show()
+      end
     end
   end
 end

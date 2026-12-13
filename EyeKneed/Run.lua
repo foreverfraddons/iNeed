@@ -574,9 +574,22 @@ local function begin()
   TK:Stop("route")
   busy = false
   snd("start")
-  I:Print(("Route started: |cffe0b04a%s|r, %d stops.%s"):format(r.route.zone, #r.route.stops,
+  -- creature camps: EverArrow follows every creature's own spot like a quest's kill objective - closest first,
+  -- the killed / empty ones wait for their respawn, all of them on the minimap (EverArrow Spots.lua)
+  local EA = TK.EA and TK.EA()
+  if r.route.camp and r.route.mobs and EA and EA.FollowSpots then
+    local entries = {}
+    for _, m in ipairs(r.route.mobs) do
+      entries[#entries + 1] = { key = m[3], name = m[4], pt = { i = r.route.inst, x = m[1], y = m[2] } }
+    end
+    local ok, res = pcall(EA.FollowSpots, EA, { source = "EyeKneed", id = r.route.id, entries = entries, quiet = true,
+      title = r.route.zone .. " (" .. itemName(r.route.item) .. ")" })
+    r.spots = ok and res and true or nil
+  end
+  I:Print(("Route started: |cffe0b04a%s|r, %s.%s"):format(r.route.zone,
+    r.spots and (#r.route.mobs .. " creatures - EverArrow leads you from one to the next") or (#r.route.stops .. " stops"),
     r.goal and (" Goal: " .. goalsText(r) .. ".") or ""))
-  aimStop()
+  if not r.spots then aimStop() end
   U.Paint()
 end
 -- every quarter second: close to the route (travel) -> begin; running: a later stop nearer than this one -> skip on
@@ -588,6 +601,8 @@ function U.Tick()
   if r.phase == "travel" then
     local _, d = R.Entry(r.route, here)
     if d and d <= START_R then begin() end
+  elseif r.phase == "run" and r.spots then
+    if r.goal and goalGot(r) >= r.goal then U.Finish("goal") end
   elseif r.phase == "run" then
     local n = #r.route.stops
     local d0 = D.Dist(here, R.Pt(r.route, r.idx))
@@ -641,6 +656,19 @@ function U.Start(route, goalItem, n)
   busy = false
 end
 function U.Route() return run and run.route end
+-- you stopped the creature route in EverArrow: the run ends
+I:On("PLAYER_LOGIN", function()
+  I.After(1.5, function()
+    local EA = TK.EA and TK.EA()
+    if not (EA and EA.RegisterCallback) then return end
+    pcall(EA.RegisterCallback, EA, "STOPPED", function(t, why)
+      local r = run
+      if r and r.spots and why == "you" and type(t) == "table" and t.source == "EyeKneed" and t.data == "spots:" .. tostring(r.route.id) then
+        U.Finish("ended")
+      end
+    end)
+  end)
+end)
 function U.Index() return run and run.idx end
 -- the route got its turns put in (worked out in the background): the stop you're on keeps its place
 function U.Remapped(route, old)
@@ -719,6 +747,10 @@ function U.Finish(why, quiet)
   r.t1 = now()
   r.why = why
   if panel then panel:Hide() end
+  if r.spots then
+    local EA = TK.EA and TK.EA()
+    if EA and EA.StopSpots then pcall(EA.StopSpots, EA, "EyeKneed") end
+  end
   if why ~= "replaced" or not quiet then
     busy = true
     TK:Stop("route")
