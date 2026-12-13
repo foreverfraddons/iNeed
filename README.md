@@ -9,3 +9,11 @@ required dependency).
 
 CurseForge project 1857650. Every push to `main` that changes `EyeKneed/` is released automatically
 (see `.github/workflows/release.yml`; needs the `CF_API_KEY` secret).
+
+Farming: a route's start window has an amount for each thing you gather on it (its own -/+ each). The farm
+list (`/eyekneed farm`, the pick icon at the bottom of the list, or the farm icon beside a material in the
+profession window's materials list) takes things to farm with how many of each; "Plan the route" picks the
+zones that fit your level and give the most nearby, gathers herbs and ores of one zone on one route, and orders
+the legs nearest-next; Start runs them one after another. "Where" shows every place for a thing with its zone
+level. Beside each material: a gold coin (auction house: shopping list, right-click goes to the auction house)
+and the farm icon (farm list, right-click: Where) - each only when that way applies.

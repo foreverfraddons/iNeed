@@ -26,6 +26,7 @@ Shop.lua
 Prices.lua
 Routes.lua
 Run.lua
+FarmList.lua
 Crafting.lua
 Layout.lua
 Ellesmere.lua

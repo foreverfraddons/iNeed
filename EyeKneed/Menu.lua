@@ -747,7 +747,11 @@ local function buildMenu()
   menu.cart.count:SetPoint("BOTTOMRIGHT", 3, -3)
   menu.cart:SetScript("OnClick", function() GameTooltip:Hide(); if I.Shop then I.Shop.Toggle() end end)
   menu.stop = T.Button(menu, "Stop", 46, 18)
-  menu.stop:SetPoint("RIGHT", menu.cart, "LEFT", -6, 0)
+  -- (user 2026-12-13) the farm list: things to farm, one planned route for all of it
+  menu.farm = iconButton("Interface\\Icons\\Trade_Mining", "Farm list: plan one route to farm everything on it")
+  menu.farm:SetPoint("RIGHT", menu.cart, "LEFT", -6, 0)
+  menu.farm:SetScript("OnClick", function() GameTooltip:Hide(); if I.Farm then I.Farm.Toggle() end end)
+  menu.stop:SetPoint("RIGHT", menu.farm, "LEFT", -6, 0)
   menu.stop:SetScript("OnClick", function() TK:Stop("you"); paint() end)
   menu:Hide()
 end

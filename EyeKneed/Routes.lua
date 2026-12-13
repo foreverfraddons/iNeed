@@ -1223,11 +1223,55 @@ function R.Describe(route)
   if route.lo then
     t[#t + 1] = w .. ", level " .. (route.lo == route.hi and route.lo or (route.lo .. "-" .. route.hi)) .. (route.elite and " (elites)" or "")
   elseif route.skill and route.skill > 0 then
-    t[#t + 1] = w .. ", skill " .. route.skill
+    local lt = R.LevelText(route)
+    t[#t + 1] = w .. ", skill " .. route.skill .. (lt and (", zone " .. lt) or "")
   else
     t[#t + 1] = w
   end
   return t
+end
+
+-- ------------------------------------------------------------------ zone levels (where it's safe for you)
+-- [uiMapID] = { lo, hi }: the Warcraft Wiki's "Zones by level (original)" (the same list Questicus Maps shows),
+-- WoW Forever's own zones from their wiki pages. Cities and unlisted zones: none.
+R.MAP_LEVELS = {
+  [1416] = { 30, 40 }, [1417] = { 30, 40 }, [1418] = { 35, 45 }, [1419] = { 45, 55 }, [1420] = { 1, 10 },
+  [1421] = { 10, 20 }, [1422] = { 51, 58 }, [1423] = { 53, 60 }, [1424] = { 20, 30 }, [1425] = { 40, 50 },
+  [1426] = { 1, 10 }, [1427] = { 45, 50 }, [1428] = { 50, 58 }, [1429] = { 1, 10 }, [1430] = { 55, 60 },
+  [1431] = { 18, 30 }, [1432] = { 10, 20 }, [1433] = { 15, 25 }, [1434] = { 30, 45 }, [1435] = { 35, 45 },
+  [1436] = { 10, 20 }, [1437] = { 20, 30 },
+  [1411] = { 1, 10 }, [1412] = { 1, 10 }, [1413] = { 10, 25 }, [1438] = { 1, 10 }, [1439] = { 10, 20 },
+  [1440] = { 18, 30 }, [1441] = { 25, 35 }, [1442] = { 15, 27 }, [1443] = { 30, 40 }, [1444] = { 40, 50 },
+  [1445] = { 35, 45 }, [1446] = { 40, 50 }, [1447] = { 45, 55 }, [1448] = { 48, 55 }, [1449] = { 48, 55 },
+  [1450] = { 55, 60 }, [1451] = { 55, 60 }, [1452] = { 55, 60 },
+  [2548] = { 35, 45 }, [2521] = { 1, 12 },
+}
+-- the levels of what you'd meet there: the camp's creatures, else the zone's range (or the game's own); lo, hi
+function R.Levels(route)
+  if route.lo then return route.lo, route.hi end
+  local lv = route.ui and R.MAP_LEVELS[route.ui]
+  if not lv and route.ui and C_Map and C_Map.GetMapLevels then
+    local ok, lo, hi = pcall(C_Map.GetMapLevels, route.ui)
+    if ok and type(lo) == "number" and type(hi) == "number" and lo > 0 and hi >= lo then lv = { lo, hi } end
+  end
+  if lv then return lv[1], lv[2] end
+end
+-- how well it fits your level: 0 = right for you; more = less fitting (too dangerous counts far more than too easy)
+function R.LevelMiss(route, lvl)
+  lvl = lvl or (I.player and I.player.level) or (UnitLevel and UnitLevel("player")) or 1
+  local lo, hi = R.Levels(route)
+  if not lo then return 0 end
+  if lvl < lo - 2 then return (lo - 2 - lvl) * 3 end       -- (creatures well above you)
+  if lvl > hi + 8 then return (lvl - hi - 8) * 0.5 end     -- (long past it: grey, but safe)
+  return 0
+end
+-- "level 10-20" coloured for you (red above you, yellow at, green / grey below)
+function R.LevelText(route, lvl)
+  local lo, hi = R.Levels(route)
+  if not lo then return nil end
+  lvl = lvl or (I.player and I.player.level) or 1
+  local col = lvl < lo - 2 and "ff6152" or (lvl <= hi and "e0b04a") or (lvl <= hi + 8 and "4fd1c5") or "9a9a9a"
+  return ("|cff%slevel %s|r"):format(col, lo == hi and lo or (lo .. "-" .. hi))
 end
 
 -- ------------------------------------------------------------------ the "Farm: X" row in the list
@@ -1253,6 +1297,7 @@ function R.Cands(item, here)
   local best = {}
   for k, c in ipairs(out) do
     local s = (c.cant and 1e7 or 0) + (c.dist and c.dist / (1 + c.route.score / 20) or (5e6 - c.route.score))
+      + R.LevelMiss(c.route) * 400
     best[c] = s
   end
   table.sort(out, function(a, b) return best[a] < best[b] end)
@@ -1375,7 +1420,8 @@ local function build()
       if route then
         local ok, why = R.Need(route)
         local _, d = R.Entry(route, here)
-        r.name:SetText((route.rec and "|TInterface\\COMMON\\FavoritesIcon:14|t " or "") .. route.zone)
+        local lt = R.LevelText(route)
+        r.name:SetText((route.rec and "|TInterface\\COMMON\\FavoritesIcon:14|t " or "") .. route.zone .. (lt and ("  " .. lt) or ""))
         local desc = R.Describe(route)
         r.l1:SetText(desc[1])
         local far = d and (I.Yards(d) .. " away") or "another continent"

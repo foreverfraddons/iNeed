@@ -142,7 +142,7 @@ local function buildAsk()
   ask.sub:SetJustifyH("LEFT")
   ask.q = T.Text(ask, 12, T.c.text)
   ask.q:SetPoint("TOPLEFT", 14, -56)
-  ask.q:SetText("What are you after?")
+  ask.q:SetText("What are you after? Set how many of each (0 = not a goal).")
   ask.opts = {}
   for i = 1, 8 do
     local b = CreateFrame("Button", nil, ask)
@@ -156,8 +156,35 @@ local function buildAsk()
     b.name = T.Text(b, 11, T.c.text)
     b.name:SetPoint("LEFT", b.icon, "RIGHT", 6, 0)
     b.ch = T.Text(b, 10, T.c.dim)
-    b.ch:SetPoint("RIGHT", -6, 0)
-    b:SetScript("OnClick", function(s) ask.pick = s.item; ask:Paint() end)
+    -- (its own amount: - 20 +; Shift: by 20, else 5; clicking the row turns it on / off)
+    b.plus = T.Button(b, "+", 20, 18)
+    b.plus:SetPoint("RIGHT", -3, 0)
+    b.num = T.Text(b, 12, T.c.gold)
+    b.num:SetWidth(32)
+    b.num:SetJustifyH("CENTER")
+    b.num:SetPoint("RIGHT", b.plus, "LEFT", -1, 0)
+    b.minus = T.Button(b, "-", 20, 18)
+    b.minus:SetPoint("RIGHT", b.num, "LEFT", -1, 0)
+    b.ch:SetPoint("RIGHT", b.minus, "LEFT", -6, 0)
+    b.minus.tip, b.plus.tip = "5 fewer (Shift: 20)", "5 more (Shift: 20)"
+    local function step(sign)
+      local it = b.item
+      if not it then return end
+      local by = IsShiftKeyDown and IsShiftKeyDown() and 20 or 5
+      local cur = ask.amount[it] or 0
+      local v = cur + sign * by
+      if sign > 0 and cur == 1 then v = by end
+      ask.amount[it] = math.max(0, v)
+      ask:Paint()
+    end
+    b.minus:SetScript("OnClick", function() step(-1) end)
+    b.plus:SetScript("OnClick", function() step(1) end)
+    b:SetScript("OnClick", function(s)
+      local it = s.item
+      if not it then return end
+      ask.amount[it] = ((ask.amount[it] or 0) > 0) and 0 or ask.default(it)
+      ask:Paint()
+    end)
     ask.opts[i] = b
   end
   -- "Also gather:" other veins / herbs in the zone, joined into the route (user: "farm herbs and ores in the
@@ -185,6 +212,9 @@ local function buildAsk()
       for it in pairs(ask.extra) do list[#list + 1] = it end
       local rebuilt = R.Build(ask.base.item, list)
       ask.route = (#list > 0 and R.Nearest(rebuilt, ask.base)) or ask.base
+      -- (what you add gets an amount of its own)
+      if ask.extra[s.item] then ask.amount[s.item] = ask.amount[s.item] or ask.default(s.item)
+      else ask.amount[s.item] = nil end
       ask:Fill()
     end)
     b:SetScript("OnEnter", function(s)
@@ -198,19 +228,17 @@ local function buildAsk()
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     ask.chips[i] = b
   end
-  ask.howMany = T.Text(ask, 12, T.c.text)
-  ask.howMany:SetText("How many?")
-  ask.minus = T.Button(ask, "-", 24, 22)
-  ask.plus = T.Button(ask, "+", 24, 22)
-  ask.num = T.Text(ask, 14, T.c.gold)
-  ask.num:SetWidth(50)
-  ask.num:SetJustifyH("CENTER")
-  ask.minus:SetScript("OnClick", function() ask.n = math.max(1, ask.n - (IsShiftKeyDown and IsShiftKeyDown() and 20 or 5)); if ask.n == 0 then ask.n = 1 end; ask:Paint() end)
-  ask.plus:SetScript("OnClick", function() ask.n = (ask.n == 1 and 0 or ask.n) + (IsShiftKeyDown and IsShiftKeyDown() and 20 or 5); ask:Paint() end)
-  ask.minus.tip, ask.plus.tip = "5 fewer (Shift: 20)", "5 more (Shift: 20)"
   ask.go = T.Button(ask, "Start", 100, 24, true)
   ask.go:SetPoint("BOTTOMRIGHT", -14, 12)
-  ask.go:SetScript("OnClick", function() ask:Hide(); U.Start(ask.route, ask.pick, ask.n) end)
+  ask.go:SetScript("OnClick", function() ask:Hide(); U.Start(ask.route, ask:Goals()) end)
+  function ask:Goals()
+    local out = {}
+    for _, o in ipairs(self.options or {}) do
+      local k = self.amount[o[1]] or 0
+      if k > 0 then out[#out + 1] = { o[1], k } end
+    end
+    return out
+  end
   ask.free = T.Button(ask, "No goal, just farm", 130, 24)
   ask.free:SetPoint("RIGHT", ask.go, "LEFT", -6, 0)
   ask.free.tip = "Run the route until you end it yourself."
@@ -228,7 +256,9 @@ local function buildAsk()
         b.icon:SetTexture(R.ItemIcon(o[1]))
         b.name:SetText(itemName(o[1]))
         b.ch:SetText(o[2] >= 0.995 and "every time" or o[2] >= 0.001 and (o[2] >= 0.1 and ("%d%%"):format(math.floor(o[2] * 100 + 0.5)) or ("%.1f%%"):format(o[2] * 100)) or "sometimes")
-        local on = o[1] == self.pick
+        local k = self.amount[o[1]] or 0
+        b.num:SetText(k > 0 and k or "-")
+        local on = k > 0
         T.SetBorderColor(b, T.rgba(on and T.c.gold or T.c.line))
         b.name:SetTextColor(T.rgba(on and T.c.gold or T.c.text))
         b:Show()
@@ -261,12 +291,9 @@ local function buildAsk()
       self.alsoText:ClearAllPoints(); self.alsoText:SetPoint("TOPLEFT", 14, y)
       y = y - 20 - math.ceil(nc / 3) * 25 - 8
     end
-    self.howMany:ClearAllPoints(); self.howMany:SetPoint("TOPLEFT", 14, y - 3)
-    self.minus:ClearAllPoints(); self.minus:SetPoint("TOPLEFT", 100, y)
-    self.num:ClearAllPoints(); self.num:SetPoint("LEFT", self.minus, "RIGHT", 4, 0)
-    self.plus:ClearAllPoints(); self.plus:SetPoint("LEFT", self.num, "RIGHT", 4, 0)
-    self.num:SetText(self.n)
-    self:SetHeight(-y + 70)
+    local ng = #self:Goals()
+    self.go:SetText(ng > 1 and ("Start (" .. ng .. " goals)") or "Start")
+    self:SetHeight(-y + 50)
   end
   ask:Hide()
 end
@@ -275,13 +302,22 @@ function U.Ask(route)
   if not ask then buildAsk() end
   ask.base, ask.route, ask.extra = route, route, {}
   ask.extras = R.Extras and R.Extras(route) or {}
-  ask.pick = route.item
+  -- (a sensible amount to start from: 20 of what comes often, 5 of what's rare)
+  function ask.default(it)
+    for _, o in ipairs(ask.options or {}) do if o[1] == it then return o[2] >= 0.3 and 20 or 5 end end
+    return 20
+  end
   function ask:Fill()
     local r = self.route
     self.options = U.Options(r)
-    local okPick = false
-    for _, o in ipairs(self.options) do if o[1] == self.pick then okPick = true end end
-    if not okPick then self.pick = r.item end
+    -- (the route's items - the main one and what you added - first, each with its own amount)
+    local have = {}
+    for _, o in ipairs(self.options) do have[o[1]] = true end
+    for _, it in ipairs(r.items or { r.item }) do
+      if not have[it] then table.insert(self.options, 2, { it, 1 }); have[it] = true end
+    end
+    for k = #self.options, 9, -1 do self.options[k] = nil end
+    for it in pairs(self.amount) do if not have[it] then self.amount[it] = nil end end
     self.title:SetText((R.ItemsText and R.ItemsText(r) or itemName(r.item)) .. " - " .. r.zone)
     local d = R.Describe(r)
     local ok, why = R.Need(r)
@@ -289,8 +325,7 @@ function U.Ask(route)
     self:Paint()
   end
   ask.options = U.Options(route)
-  local ch = ask.options[1] and ask.options[1][2] or 1
-  ask.n = ch >= 0.3 and 20 or 5
+  ask.amount = { [route.item] = ask.default(route.item) }
   ask:Fill()
   ask:Show()
 end
@@ -408,11 +443,30 @@ function U.GoldTip(tt, r)
 end
 local function elapsed(r) return r.t0 and ((r.t1 or now()) - r.t0) or 0 end
 U.Elapsed = elapsed
+-- goals: one amount per item (user 2026-12-13: "set the amount of each thing you add to the list independently")
+-- r.goals = { { item, n, bag0 }, ... }; r.goal = their total, r.goalItem = the first (its icon)
+local function oneGot(r, g) return math.max(r.items[g.item] or 0, bagCount(g.item) - (g.bag0 or 0)) end
+U.OneGot = oneGot
 local function goalGot(r)
-  if not r.goal then return 0 end
-  return math.max(r.items[r.goalItem] or 0, bagCount(r.goalItem) - (r.bag0 or 0))
+  if not r.goals then return 0 end
+  local s = 0
+  for _, g in ipairs(r.goals) do s = s + math.min(oneGot(r, g), g.n) end
+  return s
 end
 U.GoalGot = goalGot
+local function goalOf(r, item)
+  for _, g in ipairs(r.goals or {}) do if g.item == item then return g end end
+end
+-- "Copper Ore 12 / 20, Silverleaf 3 / 10" (reached ones in teal)
+local function goalsText(r, sep)
+  local t = {}
+  for _, g in ipairs(r.goals or {}) do
+    local got = math.min(oneGot(r, g), g.n)
+    t[#t + 1] = (got >= g.n and "|cff4fd1c5" or "") .. ("%s %d / %d"):format(itemName(g.item), got, g.n) .. (got >= g.n and "|r" or "")
+  end
+  return table.concat(t, sep or ", ")
+end
+U.GoalsText = goalsText
 -- the rate that fits the route: ore / herbs / leather / pearls an hour; gold an hour for creatures (cloth,
 -- elementals ... - what they're worth is the money, the greys and what drops)
 function U.RateText(r)
@@ -424,7 +478,8 @@ function U.RateText(r)
     return ("%.0f gathered an hour"):format(n / hrs)
   end
   local item = r.route.item
-  local n = math.max(r.items[item] or 0, item == r.goalItem and goalGot(r) or 0)
+  local g = goalOf(r, item)
+  local n = math.max(r.items[item] or 0, g and oneGot(r, g) or 0)
   return ("%.0f %s an hour"):format(n / hrs, itemName(item))
 end
 function U.Paint()
@@ -447,7 +502,7 @@ function U.Paint()
   if r.goal then
     local got = goalGot(r)
     P.bar.fill:SetWidth(math.max(1, 228 * math.min(1, got / r.goal)))
-    P.bar.text:SetText(("%s  %d / %d"):format(itemName(r.goalItem), got, r.goal))
+    P.bar.text:SetText(#r.goals == 1 and ("%s  %d / %d"):format(itemName(r.goalItem), got, r.goal) or goalsText(r, "  "))
   else
     local g = r.items[r.route.item] or 0
     P.bar.fill:SetWidth(1)
@@ -464,7 +519,8 @@ function U.Paint()
       shown = i
       l.icon:SetTexture(R.ItemIcon(e[1]))
       l.text:SetText(itemName(e[1]))
-      l.n:SetText("x" .. e[2])
+      local g = goalOf(r, e[1])
+      l.n:SetText("x" .. e[2] .. (g and (" / " .. g.n) or ""))
       l:Show()
     else
       l:Hide()
@@ -505,7 +561,7 @@ local function begin()
   if not r or r.phase ~= "travel" then return end
   r.phase = "run"
   r.t0 = now()
-  r.bag0 = r.goalItem and bagCount(r.goalItem) or 0
+  for _, g in ipairs(r.goals or {}) do g.bag0 = bagCount(g.item) end
   local idx = R.Entry(r.route, D:PlayerPos())
   r.idx, r.first = idx, idx
   busy = true
@@ -513,7 +569,7 @@ local function begin()
   busy = false
   snd("start")
   I:Print(("Route started: |cffe0b04a%s|r, %d stops.%s"):format(r.route.zone, #r.route.stops,
-    r.goal and (" Goal: " .. r.goal .. " " .. itemName(r.goalItem) .. ".") or ""))
+    r.goal and (" Goal: " .. goalsText(r) .. ".") or ""))
   aimStop()
   U.Paint()
 end
@@ -546,10 +602,24 @@ I:On("IN_STOPPED", function(why)
   end
 end)
 
+-- U.Start(route, { { item, n }, ... }) - or the old U.Start(route, item, n); no goals = farm until you end it
 function U.Start(route, goalItem, n)
   if R.Finish then R.Finish(route) end
   if run then U.Finish("replaced", true) end
-  run = { route = route, phase = "travel", goalItem = goalItem or route.item, goal = goalItem and n or nil,
+  local goals
+  if type(goalItem) == "table" then
+    goals = {}
+    for _, g in ipairs(goalItem) do
+      local it, k = g.item or g[1], g.n or g[2]
+      if it and k and k > 0 then goals[#goals + 1] = { item = it, n = k } end
+    end
+  elseif goalItem and n and n > 0 then
+    goals = { { item = goalItem, n = n } }
+  end
+  if goals and #goals == 0 then goals = nil end
+  local total = 0
+  for _, g in ipairs(goals or {}) do total = total + g.n end
+  run = { route = route, phase = "travel", goals = goals, goalItem = goals and goals[1].item or route.item, goal = goals and total or nil,
     items = {}, junk = {}, money = 0, nodes = 0, kills = 0, seen = {}, lap = 0, visited = 0, idx = 1, first = 1 }
   if not panel then buildPanel() end
   panel:Show()
@@ -648,16 +718,18 @@ function U.Finish(why, quiet)
     busy = false
   end
   if R.DrawMap then R.DrawMap() end
-  if not r.t0 then I:Print("Route cancelled.") return end
+  if not r.t0 then I:Print("Route cancelled."); I:Fire("IN_RUN_DONE", why == "replaced" and "replaced" or "cancelled", r) return end
   -- (kept: the last 20 runs)
   local total = totals(r)
   I.db.runs = I.db.runs or {}
   table.insert(I.db.runs, 1, { item = r.route.item, zone = r.route.zone, secs = math.floor(r.t1 - r.t0), gold = total,
-    nodes = r.nodes, kills = r.kills, goal = r.goal, goalItem = r.goalItem, got = goalGot(r), at = time and time() or 0 })
+    nodes = r.nodes, kills = r.kills, goal = r.goal, goalItem = r.goalItem, got = goalGot(r), goals = r.goals and goalsText(r),
+    at = time and time() or 0 })
   for k = #I.db.runs, 21, -1 do I.db.runs[k] = nil end
   I:Print(("Route %s: %s, %s, %d gathered, %d looted."):format(why == "goal" and "complete" or "ended", clock(r.t1 - r.t0),
     I.Money(total), r.nodes, r.kills))
   if not quiet then U.Breakdown(r) end
+  I:Fire("IN_RUN_DONE", why, r)
 end
 
 local done
@@ -723,7 +795,8 @@ local function linesOf(r)
   L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", label = "Time", value = secs, fmt = clock }
   if r.route.kind ~= "kill" then
     local item = r.route.item
-    local n = math.max(r.items[item] or 0, item == r.goalItem and goalGot(r) or 0)
+    local g = goalOf(r, item)
+    local n = math.max(r.items[item] or 0, g and oneGot(r, g) or 0)
     L[#L + 1] = { icon = R.ItemIcon(item), label = itemName(item) .. " an hour", value = math.floor(n / hrs + 0.5), fmt = tostring, sound = "tick" }
   else
     L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_02", label = "Gold an hour", value = math.floor(total / hrs), fmt = I.Money, sound = "coin", gold = true }
@@ -791,7 +864,7 @@ function U.Breakdown(r)
   done.goal:SetPoint("TOP", 0, -64 - n * 28 - 8)
   done.goal:SetText("")
   if r.goal then
-    done.goal:SetText(("Goal: %d / %d %s"):format(0, r.goal, itemName(r.goalItem)))
+    done.goal:SetText(#r.goals == 1 and ("Goal: %d / %d %s"):format(0, r.goal, itemName(r.goalItem)) or ("Goals: %d / %d"):format(0, r.goal))
   end
   done:SetHeight(64 + n * 28 + (r.goal and 40 or 10) + 46)
   done.banner:SetAlpha(0)
@@ -837,12 +910,18 @@ function U.Animate(self, el)
   if r.goal and t >= tg then
     local p = ease((t - tg) / 0.9)
     local shown = math.floor(math.min(self.gotGoal, r.goal) * p + 0.5)
-    if not self.played.goal then self.goal:SetText(("Goal: |cffe0b04a%d|r / %d %s"):format(shown, r.goal, itemName(r.goalItem))) end
+    local one = #r.goals == 1
+    if not self.played.goal then
+      self.goal:SetText(one and ("Goal: |cffe0b04a%d|r / %d %s"):format(shown, r.goal, itemName(r.goalItem)) or ("Goals: |cffe0b04a%d|r / %d"):format(shown, r.goal))
+    end
     if p >= 1 and not self.played.goal then
       self.played.goal = true
       if self.gotGoal >= r.goal then
-        self.goal:SetText(("|cff4fd1c5Goal reached!|r  %d / %d %s"):format(self.gotGoal, r.goal, itemName(r.goalItem)))
+        self.goal:SetText(one and ("|cff4fd1c5Goal reached!|r  %d / %d %s"):format(self.gotGoal, r.goal, itemName(r.goalItem)) or
+          ("|cff4fd1c5Goals reached!|r  " .. goalsText(r)))
         snd("goal")
+      else
+        if not one then self.goal:SetText("Goals: " .. goalsText(r)) end
       end
     end
   end

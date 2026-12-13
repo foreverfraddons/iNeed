@@ -1284,8 +1284,9 @@ local ONE_TIME = { "AQ War Effort", "Scourge Invasion", "Elemental Invasion", "D
   "Southshore Assassins", "The Maul" }
 local goneCache = {}
 -- NPCs ForeverDB lists that aren't in WoW Forever (user 2026-12-10: "Rune vendor doesn't exist" - Season of
--- Discovery's Rune Brokers came in with map spots from another game version)
-C.NOT_IN_FOREVER = { [233335] = true, [233428] = true }
+-- Discovery's Rune Brokers came in with map spots from another game version). ForeverDB dropped them itself
+-- (.212, 2026-12-13), so the list is empty now; kept for the next one ForeverDB hasn't caught yet.
+C.NOT_IN_FOREVER = {}
 function C.Gone(id)
   local v = goneCache[id]
   if v ~= nil then return v end

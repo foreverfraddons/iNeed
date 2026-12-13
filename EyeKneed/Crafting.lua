@@ -250,7 +250,29 @@ function K.FmtLeft(left)
 end
 
 -- ------------------------------------------------------------------ the materials window
-local W, ROWS = 420, 10
+local W, ROWS = 440, 10
+local AH_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
+-- a small icon button: left / right click, tooltip lines from tipFn
+local function iconBtn(parent, tex, onClick, tipFn)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(22, 22)
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b.icon = b:CreateTexture(nil, "ARTWORK")
+  b.icon:SetAllPoints()
+  b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  if tex then b.icon:SetTexture(tex) end
+  b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+  b.hl:SetAllPoints()
+  b.hl:SetColorTexture(1, 1, 1, 0.18)
+  b:SetScript("OnClick", onClick)
+  b:SetScript("OnEnter", function(s)
+    GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
+    tipFn(s)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return b
+end
 local win
 local function find(item)
   if win then win:Hide() end
@@ -298,27 +320,44 @@ local function build()
     r.icon:SetPoint("LEFT", 6, 0)
     r.name = T.Text(r, 11, T.c.text)
     r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 7, 0)
-    r.name:SetPoint("RIGHT", r, "RIGHT", -128, 0)
+    r.name:SetPoint("RIGHT", r, "RIGHT", -156, 0)
     r.name:SetJustifyH("LEFT")
     r.name:SetWordWrap(false)
     r.ways = T.Text(r, 10, T.c.dim)
     r.ways:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 7, 0)
-    r.ways:SetPoint("RIGHT", r, "RIGHT", -128, 0)
+    r.ways:SetPoint("RIGHT", r, "RIGHT", -156, 0)
     r.ways:SetJustifyH("LEFT")
     r.ways:SetWordWrap(false)
     r.count = T.Text(r, 12, T.c.gold)
-    r.count:SetPoint("RIGHT", r, "RIGHT", -84, 0)
+    r.count:SetPoint("RIGHT", r, "RIGHT", -112, 0)
     r.count:SetJustifyH("RIGHT")
+    -- (user 2026-12-13) two ways to get it, each shown only when it applies: a gold coin for the auction house,
+    -- the gathering / hunting icon for farming it
+    r.ah = iconBtn(r, AH_ICON, function(b, button)
+      if not r.item or not I.Shop then return end
+      local missing = math.max(1, (r.need or 1) - bagCount(r.item))
+      if button == "RightButton" then I.Shop.Add(r.item, missing); I.Shop.GoToAuction(r.item)
+      else I.Shop.Add(r.item, missing); win:Paint() end
+    end, function(b)
+      GameTooltip:AddLine("Auction house", 1, 0.82, 0)
+      GameTooltip:AddLine("Click: put what's missing on your shopping list.", 0.85, 0.85, 0.85)
+      GameTooltip:AddLine("Right-click: that, and take me to the nearest auction house.", 0.85, 0.85, 0.85)
+    end)
+    r.ah:SetPoint("RIGHT", -6, 0)
+    r.farm = iconBtn(r, nil, function(b, button)
+      if not (r.item and I.Farm) then return end
+      if button == "RightButton" then I.Routes.ShowList(r.item)
+      else I.Farm.Add(r.item, math.max(1, (r.need or 1) - bagCount(r.item))); I.Farm.Open() end
+    end, function(b)
+      GameTooltip:AddLine("Farm it", 0.3, 0.82, 0.77)
+      GameTooltip:AddLine("Click: put what's missing on your farm list (one route for the whole list).", 0.85, 0.85, 0.85)
+      GameTooltip:AddLine("Right-click: Where - every place to farm it, with its levels.", 0.85, 0.85, 0.85)
+    end)
+    r.farm:SetPoint("RIGHT", -32, 0)
     r.find = T.Button(r, "Find", 46, 20)
-    r.find:SetPoint("RIGHT", -32, 0)
+    r.find:SetPoint("RIGHT", -58, 0)
     r.find.tip = "Look it up in EyeKneed: where to buy it, farm it, make it or kill for it."
     r.find:SetScript("OnClick", function() if r.item then find(r.item) end end)
-    r.add = T.Button(r, "+", 22, 20)
-    r.add:SetPoint("RIGHT", -6, 0)
-    r.add.tip = "Put what's missing on your shopping list."
-    r.add:SetScript("OnClick", function()
-      if r.item and I.Shop then I.Shop.Add(r.item, math.max(1, (r.need or 1) - bagCount(r.item))); win:Paint() end
-    end)
     r:SetScript("OnEnter", function(s)
       if not s.item then return end
       GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
@@ -336,7 +375,7 @@ local function build()
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)
     win.rows[i] = r
   end
-  win.missing = T.Button(win, "Add what's missing to the shopping list", 250, 22)
+  win.missing = T.Button(win, "Missing -> shopping list", 160, 22)
   win.missing:SetPoint("BOTTOMLEFT", 10, 10)
   win.missing:SetScript("OnClick", function()
     if not I.Shop then return end
@@ -347,6 +386,18 @@ local function build()
     end
     I:Print(n > 0 and (n .. (n == 1 and " material" or " materials") .. " put on your shopping list.") or "You have everything for this.")
     win:Paint()
+  end)
+  win.farmAll = T.Button(win, "Missing -> farm list", 140, 22)
+  win.farmAll:SetPoint("LEFT", win.missing, "RIGHT", 6, 0)
+  win.farmAll.tip = "Put every missing material you can farm on the farm list; plan one route for all of it."
+  win.farmAll:SetScript("OnClick", function()
+    if not I.Farm then return end
+    local n = 0
+    for _, rg in ipairs(win.reag or {}) do
+      local want = rg[2] * (win.times or 1) - bagCount(rg[1])
+      if want > 0 and I.Farm.CanFarm(rg[1]) then I.Farm.Add(rg[1], want); n = n + 1 end
+    end
+    if n > 0 then I.Farm.Open() else I:Print("Nothing missing that can be farmed.") end
   end)
   win.times = 1
   win.minus = T.Button(win, "-", 20, 22)
@@ -372,7 +423,12 @@ local function build()
         r.name:SetText(itemName(rg[1]))
         r.count:SetText(("|cff%s%d|r / %d"):format(have >= need and "4fd1c5" or "e05a4a", have, need))
         r.ways:SetText(K.WaysText(rg[1]))
-        r.add:SetShown(have < need and I.Shop ~= nil)
+        local short = have < need
+        r.ah:SetShown(I.Shop ~= nil and (not C.CanAuction or C.CanAuction(rg[1])))
+        r.ah.icon:SetDesaturated(not short)
+        local canFarm = I.Farm and I.Farm.CanFarm(rg[1])
+        r.farm:SetShown(canFarm and true or false)
+        if canFarm then r.farm.icon:SetTexture(I.Farm.KindIcon(rg[1])); r.farm.icon:SetDesaturated(not short) end
         r:Show()
       else
         r:Hide()
