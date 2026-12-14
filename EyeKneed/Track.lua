@@ -88,7 +88,10 @@ driver:SetScript("OnUpdate", function(_, el)
   if acc < 0.25 then return end
   acc = 0
   local here = D:PlayerPos()
-  if here and here.i == aim.pt.i and D.Dist(here, aim.pt) <= (aim.radius or 6) and not I.OnTaxi() then
+  -- (right under or over it on another floor isn't there: EverArrow's floors - any building, 2026-12-14)
+  local F = EverArrow and EverArrow.Floors
+  if here and here.i == aim.pt.i and D.Dist(here, aim.pt) <= (aim.radius or 6) and not I.OnTaxi()
+    and not (F and F.Elsewhere and F.Elsewhere(here, aim.pt)) then
     pcall(TK.onReach, aim, "near")
   end
 end)
