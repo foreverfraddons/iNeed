@@ -234,7 +234,7 @@ end)
 I:On("AUCTION_HOUSE_CLOSED", function() AH.cur, AH.want = nil, nil; if S.page then S.page:Hide() end end)
 
 -- ------------------------------------------------------------------ the list window / the auction house page
-local ROWS, ROW_H, W = 9, 34, 330
+local ROWS, ROW_H, W = 9, 34, 362
 local function itemLink(id)
   local _, link = GetItemInfo and GetItemInfo(id)
   if type(link) == "string" and not I.Secret(link) then return link end
@@ -295,19 +295,53 @@ local function build()
     r.check:SetPoint("CENTER", r.icon, "CENTER")
     r.name = T.Text(r, 11, T.c.text)
     r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 6, 0)
-    r.name:SetPoint("RIGHT", r, "RIGHT", -174, 0)
+    r.name:SetPoint("RIGHT", r, "RIGHT", -206, 0)
     r.name:SetJustifyH("LEFT")
     r.name:SetWordWrap(false)
     r.count = T.Text(r, 10, T.c.dim)
     r.count:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 6, 0)
-    r.count:SetPoint("RIGHT", r, "RIGHT", -174, 0)
+    r.count:SetPoint("RIGHT", r, "RIGHT", -206, 0)
     r.count:SetJustifyH("LEFT")
     r.count:SetWordWrap(false)
-    -- quantity: - / +
+    -- quantity: - / a box you can type in (user 2026-12-20) / +
     r.minus = smallButton(r, "-", 18, "One fewer")
-    r.minus:SetPoint("RIGHT", r, "RIGHT", -150, 0)
+    r.minus:SetPoint("RIGHT", r, "RIGHT", -184, 0)
+    local box = CreateFrame("EditBox", nil, r)
+    r.amount = box
+    box:SetSize(32, 18)
+    box:SetPoint("LEFT", r.minus, "RIGHT", 2, 0)
+    box.bg = T.RFill(box, "bg2")
+    T.Border(box, T.c.line)
+    box:SetFontObject(ChatFontNormal)
+    box:SetJustifyH("CENTER")
+    box:SetNumeric(true)
+    box:SetMaxLetters(4)
+    box:SetAutoFocus(false)
+    box:EnableMouse(true)
+    -- the item is remembered when typing starts, so a scroll or a re-sort
+    -- while typing can't send the amount to another row's item (review r67)
+    local function commit(b)
+      local item = b.item or (r.e and r.e.item); b.item = nil
+      if b.cancel then return end
+      local e = item and S.Find(item)
+      if not e then return end
+      local n = tonumber(b:GetText())
+      if n and n > 0 then S.SetWant(item, n) else b:SetText(tostring(e.want or 1)) end
+    end
+    box:SetScript("OnEnterPressed", function(b) commit(b); b:ClearFocus() end)
+    box:SetScript("OnEditFocusLost", function(b) commit(b) end)
+    box:SetScript("OnEscapePressed", function(b)
+      local it = b.item or (r.e and r.e.item); b.item = nil
+      local e = it and S.Find(it)
+      if e then b:SetText(tostring(e.want or 1)) end
+      b:ClearFocus()
+    end)
+    box:SetScript("OnEditFocusGained", function(b) b.item = r.e and r.e.item; b:HighlightText() end)
+    box:SetTextInsets(2, 2, 0, 0)
+    box:SetScript("OnEnter", function(b) GameTooltip:SetOwner(b, "ANCHOR_TOP"); GameTooltip:SetText("How many you want - type it, Enter to set", 1, 1, 1); GameTooltip:Show() end)
+    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
     r.plus = smallButton(r, "+", 18, "One more (Shift: 5 more)")
-    r.plus:SetPoint("LEFT", r.minus, "RIGHT", 2, 0)
+    r.plus:SetPoint("LEFT", box, "RIGHT", 2, 0)
     r.minus:SetScript("OnClick", function() if r.e then S.SetWant(r.e.item, (r.e.want or 1) - 1) end end)
     r.plus:SetScript("OnClick", function() if r.e then S.SetWant(r.e.item, (r.e.want or 1) + (IsShiftKeyDown and IsShiftKeyDown() and 5 or 1)) end end)
     r.search = smallButton(r, "Search", 56, "Search the auction house for it - its offers open cheapest first")
@@ -392,6 +426,8 @@ local function build()
     local atAH = AH.IsOpen()
     for i, r in ipairs(self.rows) do
       local e = sorted[self.offset + i]
+      -- the list moved under the box while typing: drop the typing (no commit from inside a repaint)
+      if r.amount:HasFocus() and e ~= r.e then r.amount.cancel = true; r.amount:ClearFocus(); r.amount.cancel = nil end
       r.e = e
       if e then
         local done = S.Done(e)
@@ -403,7 +439,8 @@ local function build()
         local pr = I.Prices and I.Prices.Get(e.item)
         r.count:SetText(("%d / %d"):format(e.got or 0, e.want or 1) .. (pr and not done and ("   " .. I.Money(pr.min) .. " each") or ""))
         r.search:SetShown(atAH and not done)
-        r.minus:SetShown(not done); r.plus:SetShown(not done)
+        r.minus:SetShown(not done); r.plus:SetShown(not done); r.amount:SetShown(not done)
+        if not r.amount:HasFocus() then r.amount:SetText(tostring(e.want or 1)) end
         r.tick.label:SetText(done and "Undo" or "Got it")
         T.SetBorderColor(r, T.rgba((e.item == AH.cur and atAH) and T.c.accent or T.c.line))
         r:Show()
@@ -430,6 +467,7 @@ local function build()
     self.clear:SetShown(#list - open > 0)
   end
   f:SetScript("OnShow", function(s) s:Refresh() end)
+  f:HookScript("OnHide", function(s) for _, r in ipairs(s.rows) do if r.amount:HasFocus() then r.amount:ClearFocus() end end end)
   f:Hide()
   return f
 end
