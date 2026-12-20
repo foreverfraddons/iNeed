@@ -248,7 +248,7 @@ end
 local function build()
   local f = CreateFrame("Frame", "EyeKneedShop", UIParent)
   S.page = f
-  f:SetSize(W, 92 + ROWS * ROW_H)
+  f:SetSize(W, 112 + ROWS * ROW_H)
   f:SetFrameStrata("DIALOG")
   f:SetClampedToScreen(true)
   f:EnableMouse(true)
@@ -364,6 +364,12 @@ local function build()
   f.clear = T.Button(f, "Clear ticked", 106, 22, true)
   f.clear:SetPoint("BOTTOMRIGHT", -10, 10)
   f.clear:SetScript("OnClick", function() S.ClearBought() end)
+  -- (user 2026-12-19) what the rest of the list costs, at the last prices seen, and when they were seen
+  f.total = T.Text(f, 10, T.c.text)
+  f.total:SetPoint("BOTTOMLEFT", 12, 40)
+  f.total:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+  f.total:SetJustifyH("LEFT")
+  f.total:SetWordWrap(false)
   f.empty = T.Text(f, 11, T.c.dim)
   f.empty:SetPoint("TOPLEFT", 14, -60)
   f.empty:SetWidth(W - 28)
@@ -406,6 +412,16 @@ local function build()
       end
     end
     local open = S.Open()
+    local tot, at, miss = S.Total()
+    if open > 0 then
+      local when = at and ((date and date("%b %d, %H:%M", at)) or tostring(at))
+      self.total:SetText(("Total: %s%s%s"):format(I.Money(tot),
+        when and ("  |cff9a9a9a(as of " .. when .. ")|r") or "  |cff9a9a9a(no auction house scan yet)|r",
+        miss > 0 and ("  |cffe05a4a+" .. miss .. " unpriced|r") or ""))
+      self.total:Show()
+    else
+      self.total:Hide()
+    end
     self.empty:SetShown(#list == 0)
     self.sub:SetText(#list == 0 and "" or (open > 0 and ("%d to buy%s"):format(open, atAH and " - Search opens its offers, cheapest first" or "")
       or "All bought."))
@@ -416,6 +432,26 @@ local function build()
   f:SetScript("OnShow", function(s) s:Refresh() end)
   f:Hide()
   return f
+end
+-- what is still to buy costs at the lowest price last seen -> copper, the newest auction house scan those prices
+-- come from (time), how many items have no price yet
+function S.Total()
+  local tot, at, miss = 0, nil, 0
+  for _, e in ipairs(S.List()) do
+    local left = (e.want or 1) - (e.got or 0)
+    if left > 0 then
+      local pr, h
+      if I.Prices then pr, h = I.Prices.Get(e.item) end
+      if pr and pr.min then
+        tot = tot + pr.min * left
+        local t = pr.t or (h and h.scanned)   -- (when that price was seen: a full scan or a search since)
+        if t and (not at or t > at) then at = t end
+      else
+        miss = miss + 1
+      end
+    end
+  end
+  return tot, at, miss
 end
 function S.Frame() return S.page or build() end
 -- beside the auction house window (docked) or on its own
