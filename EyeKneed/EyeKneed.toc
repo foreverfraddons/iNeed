@@ -24,6 +24,7 @@ Menu.lua
 Teach.lua
 Shop.lua
 Enchants.lua
+Dungeons.lua
 Prices.lua
 Routes.lua
 Run.lua

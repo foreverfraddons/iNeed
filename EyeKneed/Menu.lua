@@ -105,6 +105,7 @@ local function tipFor(r)
     stable = "Click: your stable - pets, slots, what a new slot costs",
     auction = "Click: a neutral or your side's auction house - then the way there" }
   if kind then GameTooltip:AddLine(HINT[kind], 0.6, 0.6, 0.6) end
+  if e.query and e.query.open then GameTooltip:AddLine("Click: every dungeon and raid - pin one or be guided there", 0.6, 0.6, 0.6) end
   if view.quick and view.mode == "root" and e.query then
     GameTooltip:AddLine("Drag up / down: move this row", 0.6, 0.6, 0.6)
     GameTooltip:AddLine("Slide left: hide this row", 0.6, 0.6, 0.6)
@@ -254,6 +255,11 @@ local function go(entry, mode)
     if f then M:Close(); f.fn(c) return end
   end
   M:Close()
+  -- (a dungeon entrance from the "other choices": its pin opens the map too)
+  if c.dungeon and I.Dungeons then
+    if mode == "waypoint" then I.Dungeons.Pin(c.dungeon) else I.Dungeons.Guide(c.dungeon) end
+    return
+  end
   I:Go(c, mode)
 end
 -- a row's shape: roomy (icon, three lines, two named buttons) or compact (one line, two small buttons)
@@ -341,6 +347,8 @@ local function makeRow(i)
     -- left-click: what he's for - a trainer's lessons, a vendor's goods, a flight master's flights, a
     -- hunter's stable. Nothing for anyone / anything else (innkeeper, banker, mailbox, moonwell, anvil,
     -- forge): the other choices nearby are in the right-click menu.
+    -- (a row with a window of its own: the dungeons)
+    if e.query and e.query.open then GameTooltip:Hide(); M:Close(); e.query.open() return end
     if c and c.route and I.Routes then GameTooltip:Hide(); M:Close(); I.Routes.ShowList(c.route.item) return end
     if c and c.make and I.Craft then GameTooltip:Hide(); I.Craft.Show(c.make) return end
     if c and I.Teach and I.Teach:Open(c, nil, shopping(e)) then GameTooltip:Hide() end

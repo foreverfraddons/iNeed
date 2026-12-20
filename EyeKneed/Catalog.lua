@@ -1154,6 +1154,8 @@ function C:Queries()
   if not C:Build() then return {} end
   local list = {}
   local cls = I.player.className or "Class"
+  -- (user 2026-12-19) the dungeons, first by default: a click opens "Which dungeon are you looking for?"
+  if I.Dungeons then list[#list + 1] = I.Dungeons.Query(q) end
   list[#list + 1] = q("repair", "Repairs", C.ICONS.repair, findRepair, { quick = true, kw = "repair armor fix durability" })
   list[#list + 1] = q("food", "Food & water", C.ICONS.food, findFood, { quick = true, kw = "food water drink eat vendor" })
   list[#list + 1] = q("inn", "Innkeeper", C.ICONS.inn, function(here) return sortCands(npcCands(byService.inn, here), here) end,
@@ -1283,7 +1285,8 @@ function C:Quick(all)
   if type(order) == "table" and #order > 0 then
     local pos = {}
     for i, k in ipairs(order) do pos[k] = i end
-    for i, e in ipairs(out) do e._at = pos[C.OrderKey(e)] or (1000 + i) end
+    -- (the dungeons row, new 2026-12-19: on top until you move it)
+    for i, e in ipairs(out) do e._at = pos[C.OrderKey(e)] or (e.id == "dungeons" and 0) or (1000 + i) end
     table.sort(out, function(x, y) return x._at < y._at end)
   end
   -- (without the hidden ones: slid away - EyeKneedDB.hidden - or not for this character)
