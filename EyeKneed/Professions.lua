@@ -201,6 +201,12 @@ local function find(p)
     local list = C.NpcCands(C.ProfTrainers(p.line), here, function(c, _, id)
       local tl = P.TeachList(id)
       local n = tl and #tl.now or nil
+      -- (a trainer above you won't talk to you yet - WoW Forever, 2026-12-19)
+      local talks, why = C.TalksTo(id, p.line)
+      if not talks then
+        c.rankAdd = (c.rankAdd or 0) + 3e6
+        c.tags[#c.tags + 1] = "won't talk to you before " .. why
+      end
       if s.ready then
         -- the next rank is the thing: who teaches it first
         local t = C.Teaches(id, p.line, s.nextStep)
@@ -209,10 +215,10 @@ local function find(p)
           local e = D.db.ptrn and D.db.ptrn[id] and D.db.ptrn[id][s.nextStep]
           if e and (e[1] or 0) > 0 then c.tags[#c.tags + 1] = I.Money(e[1]) end
         elseif t == "maybe" then
-          c.sure = false; c.rankAdd = 15000
+          c.sure = false; c.rankAdd = (c.rankAdd or 0) + 15000
           c.tags[#c.tags + 1] = "may not teach " .. C.RANKS[s.nextStep].name
         else
-          c.rankAdd = 30000
+          c.rankAdd = (c.rankAdd or 0) + 30000
           c.tags[#c.tags + 1] = "no " .. C.RANKS[s.nextStep].name .. " here"
         end
       else
@@ -230,8 +236,8 @@ local function find(p)
       for _, c in ipairs(list) do if c.newCount and c.newCount > 0 then any = true break end end
       if any then
         for _, c in ipairs(list) do
-          if c.newCount == 0 then c.rankAdd = 30000
-          elseif c.newCount == nil then c.rankAdd = 15000; c.tags[#c.tags + 1] = "list not known" end
+          if c.newCount == 0 then c.rankAdd = (c.rankAdd or 0) + 30000
+          elseif c.newCount == nil then c.rankAdd = (c.rankAdd or 0) + 15000; c.tags[#c.tags + 1] = "list not known" end
         end
       end
     end

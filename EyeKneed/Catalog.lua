@@ -51,29 +51,72 @@ local SECONDARY = { [129] = true, [185] = true, [356] = true }
 -- a trainer of one branch of a profession, not of its ranks
 local SPECIAL = { "dragonscale", "elemental", "tribal", "goblin", "gnom", "armorsmith", "weaponsmith",
   "shadoweave", "mithril order", "phaseweave", "darkweaver", "transmutation" }
--- The rank in a trainer's title ("Expert Leatherworker"). A trainer teaches the ranks BELOW his title:
--- an Expert Leatherworker takes you to Journeyman, an Artisan one to Expert, a Master one to Artisan.
--- What EyeKneed has seen in a trainer's own list (EyeKneedDB.teaches) wins over the title.
-local TITLE = { apprentice = 1, junior = 1, journeyman = 2, expert = 3, artisan = 4, master = 5 }
+-- The rank in a trainer's title ("Expert Leatherworker"). In WoW Forever (user 2026-12-19) a trainer teaches the rank
+-- of his title (and the ones under it), and won't talk to you - or train you - before you could learn that rank:
+-- an Expert Leatherworker opens up at Leatherworking 125 and level 20 and teaches Expert; a Journeyman one at 50 and
+-- level 10 and teaches Journeyman. (Ranks EyeKneed or ForeverDB saw in a trainer's list only ever add to that: the
+-- list you see can hide what you can't learn yet.)
+local TITLE = { apprentice = 1, junior = 1, journeyman = 2, expert = 3, artisan = 4, master = 4 }
 local function titleRank(sub)
   local low = (sub or ""):lower()
   for _, w in ipairs(SPECIAL) do if low:find(w, 1, true) then return nil, true end end
   local first = low:match("^(%a+)")
   return first and TITLE[first] or nil, false
 end
+C.TitleRank = function(npc) local n = D:NPC(npc); return (titleRank(n and n[2])) end
 -- does this trainer teach rank r of skill line `line`?  true / "maybe" / false
 function C.Teaches(npc, line, r)
   local seen = I.db and I.db.teaches and I.db.teaches[npc]
-  if seen then return seen >= r end
+  if seen and seen >= r then return true end
   -- ForeverDB's own list of what he teaches, when the database carries it (ptrn)
   local pt = D.db.ptrn and D.db.ptrn[npc]
-  if type(pt) == "table" then return pt[r] ~= nil end
+  if type(pt) == "table" and pt[r] ~= nil then return true end
   local n = D:NPC(npc)
   local t, special = titleRank(n and n[2])
   if special then return false end
   if GATHER[line] then return true end           -- any gathering trainer teaches every rank
-  if not t then return "maybe" end              -- no rank in the title ("Leatherworking Trainer")
-  return t > r
+  if not t then
+    if type(pt) == "table" then return false end -- (ForeverDB has his whole list and it isn't in it)
+    return "maybe"                               -- no rank in the title ("Leatherworking Trainer"), or only what
+  end                                            -- you could see in his list (it can hide what you can't learn yet)
+  return t >= r
+end
+-- will this trainer talk to you? -> true, or false + what he wants ("Leatherworking 125, level 20")
+-- (the gate the owner confirmed is Expert and up - Journeyman / Apprentice trainers talk to anyone; the needs: this
+-- trainer's own from ForeverDB, else the rank's over all trainers, else WoW Forever's table)
+local function rankNeeds(npc, line, t)
+  local e = D.db.ptrn and D.db.ptrn[npc] and D.db.ptrn[npc][t]
+  if type(e) == "table" and e[2] then return e[2], e[3] or 0 end
+  local info = C.RankInfo and C.RankInfo(line, t)
+  if info and info.skill then return info.skill, info.level or 0 end
+  local R = C.RANKS[t]
+  return R.skill, R.level
+end
+function C.TalksTo(npc, line)
+  local t = C.TitleRank(npc)
+  if not t or t < 3 or GATHER[line] then return true end
+  local needS, needL = rankNeeds(npc, line, t)
+  local have = C.MySkill(line) or 0
+  local lv = I.player and I.player.level or 1
+  local okS, okL = have >= needS, lv >= needL
+  local R = { skill = needS, level = needL }
+  if okS and okL then return true end
+  local need = {}
+  if not okS then need[#need + 1] = (C.SKILLS[line] or "skill") .. " " .. R.skill end
+  if not okL then need[#need + 1] = "level " .. R.level end
+  return false, table.concat(need, ", ")
+end
+-- the highest trainer rank that talks to you in a profession (1 = apprentice / untitled ones)
+function C.MyTrainerRank(line)
+  if GATHER[line] then return 4 end
+  local have = C.MySkill(line) or 0
+  local lv = I.player and I.player.level or 1
+  local top = 2                                  -- (Journeyman trainers talk to anyone)
+  for r = 3, 4 do
+    local R = C.RANKS[r]
+    if have >= R.skill and lv >= R.level then top = r end
+  end
+  return top
 end
 
 -- your skill in a profession: rank, max (nil when you don't have it)
@@ -1048,7 +1091,28 @@ local function rankLines(line, r)
 end
 local function findProf(line, r)
   return function(here)
+    local myTop = C.MyTrainerRank(line)
     return sortCands(npcCands(profs[line] or {}, here, function(c, _, id)
+      -- (a trainer above you won't talk to you yet: behind every other one, even across the sea, saying when he
+      -- will - 2026-12-19)
+      local talks, why = C.TalksTo(id, line)
+      if not talks then
+        c.rankAdd = (c.rankAdd or 0) + 3e6
+        c.tags[#c.tags + 1] = "won't talk to you before " .. why
+      end
+      local n = D:NPC(id)
+      local tr, special = titleRank(n and n[2])
+      if not r then
+        -- (any trainer: the one for your rank first - the ones under it don't teach your recipes; a specialist
+        -- (Elemental Leatherworking, Gnomish Engineering ...) after every rank trainer)
+        if special then
+          c.rankAdd = (c.rankAdd or 0) + 2e4
+          c.tags[#c.tags + 1] = "specialist"
+        elseif talks and tr and tr < myTop and tr >= 2 then
+          c.rankAdd = (c.rankAdd or 0) + 3000 * (myTop - tr)
+          c.tags[#c.tags + 1] = C.RANKS[tr].name .. " trainer"
+        end
+      end
       if r then
         local t = C.Teaches(id, line, r)
         if t == false then return false end
