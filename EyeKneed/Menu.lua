@@ -709,7 +709,7 @@ local function buildMenu()
   for i = 1, MAXROWS do makeRow(i) end
   menu.foot = T.Text(menu, 10, T.c.dim)
   menu.foot:SetPoint("BOTTOMLEFT", 12, 9)
-  menu.foot:SetPoint("RIGHT", menu, "RIGHT", -134, 0)
+  menu.foot:SetPoint("RIGHT", menu, "RIGHT", -190, 0)
   menu.foot:SetWordWrap(false)
   -- bottom right: settings, and beside it the list of the rows you've hidden
   local function iconButton(tex, tip)
@@ -751,7 +751,11 @@ local function buildMenu()
   menu.farm = iconButton("Interface\\Icons\\Trade_Mining", "Farm list: plan one route to farm everything on it")
   menu.farm:SetPoint("RIGHT", menu.cart, "LEFT", -6, 0)
   menu.farm:SetScript("OnClick", function() GameTooltip:Hide(); if I.Farm then I.Farm.Toggle() end end)
-  menu.stop:SetPoint("RIGHT", menu.farm, "LEFT", -6, 0)
+  -- (user 2026-12-19) every enchant by slot, its materials onto the shopping list in one click
+  menu.ench = iconButton("Interface\\Icons\\Trade_Engraving", "Enchants: every enchant by slot - put its materials on your shopping list")
+  menu.ench:SetPoint("RIGHT", menu.farm, "LEFT", -6, 0)
+  menu.ench:SetScript("OnClick", function() GameTooltip:Hide(); if I.Enchants then I.Enchants.Toggle() end end)
+  menu.stop:SetPoint("RIGHT", menu.ench, "LEFT", -6, 0)
   menu.stop:SetScript("OnClick", function() TK:Stop("you"); paint() end)
   menu:Hide()
 end

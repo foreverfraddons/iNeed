@@ -23,6 +23,7 @@ Track.lua
 Menu.lua
 Teach.lua
 Shop.lua
+Enchants.lua
 Prices.lua
 Routes.lua
 Run.lua

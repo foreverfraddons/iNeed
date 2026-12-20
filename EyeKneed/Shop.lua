@@ -61,7 +61,7 @@ function S.Open()                                   -- how many still to buy
   for _, e in ipairs(db().shop) do if not S.Done(e) then n = n + 1 end end
   return n
 end
-function S.Add(item, want)
+function S.Add(item, want, quiet)
   if not item then return end
   local e = S.Find(item)
   if e then
@@ -70,7 +70,7 @@ function S.Add(item, want)
     e = { item = item, want = want or 1, got = 0, added = time and time() or 0 }
     table.insert(db().shop, e)
   end
-  I:Print(("On your shopping list: %s x%d."):format(I.Catalog.ItemName(item), e.want))
+  if not quiet then I:Print(("On your shopping list: %s x%d."):format(I.Catalog.ItemName(item), e.want)) end
   changed()
   return e
 end
