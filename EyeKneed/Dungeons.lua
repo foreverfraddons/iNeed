@@ -6,6 +6,8 @@
 -- - Every dungeon and raid of WoW Forever - the classic ones and Forever's own (levels: Blizzard's group finder,
 --   as Questicus lists them) - with its entrance from ForeverDB: spf.Entrances (world spots) first, else `dng`
 --   (zone map, x, y). One without a known entrance is left out.
+-- - (r68, user 2026-12-22) a dungeon with more doors - Scarlet Monastery's wings, Maraudon's Orange and Purple, Dire
+--   Maul's wings, Uldaman's and Gnomeregan's back doors, Stratholme's service entrance - has a row for each door.
 -- - Pin: the waypoint on the entrance (EverArrow) and the world map opened on it. Guide me: EverArrow leads you
 --   there, flights / boats / hearthstone included.
 local I = EyeKneed
@@ -34,6 +36,16 @@ G.LIST = {
 }
 local ALIAS = { ["Temple of Ahn'Qiraj"] = { "Ahn'Qiraj Temple" }, ["The Stockade"] = { "Stormwind Stockade" },
   ["The Deadmines"] = { "Deadmines" }, ["The Temple of Atal'Hakkar"] = { "Sunken Temple" } }
+
+-- dungeons with more than one door (user 2026-12-22): a row per door, from EverArrow's I.DOORS
+local DOORS = { ["Scarlet Monastery"] = 189, ["Uldaman"] = 70, ["Gnomeregan"] = 90, ["Stratholme"] = 329,
+  ["Maraudon"] = 349, ["Dire Maul"] = 429 }
+function G.Doors(name)
+  local inst = DOORS[name]
+  local EA = EverArrow
+  local d = inst and EA and EA.Doors and EA.Doors(inst)
+  if d and #d > 1 then return d, inst end
+end
 
 local function norm(s) return ((s or ""):lower():gsub("^the ", ""):gsub("[^%w]", "")) end
 
@@ -77,7 +89,14 @@ function G.All()
         end
       end
     end
-    if pt then
+    local doors = G.Doors(e[1])
+    if doors then
+      for _, d in ipairs(doors) do
+        local p = { i = d.i, x = d.x, y = d.y }
+        out[#out + 1] = { name = e[1] .. " - " .. d.name, base = e[1], door = d.name, doors = #doors, lo = e[2], hi = e[3],
+          kind = e[4], pt = p, zone = D:ZoneName(p) or "" }
+      end
+    elseif pt then
       out[#out + 1] = { name = e[1], lo = e[2], hi = e[3], kind = e[4], pt = pt, zone = D:ZoneName({ i = pt.i, x = pt.x, y = pt.y }) or "" }
     end
   end
@@ -226,7 +245,7 @@ local function build()
       if e then
         local col = (lv < e.lo - 2) and "e05a4a" or (lv > e.hi + 5) and "9a9a9a" or "7fdc5a"
         r.name:SetText(e.name .. ((e.kind == "raid") and "  |cffe0b04a(raid)|r" or (e.kind == "forever") and "  |cff4fd1c5(Forever)|r" or ""))
-        r.sub:SetText(("|cff%slevel %s|r  -  %s"):format(col, levels(e), e.zone))
+        r.sub:SetText(("|cff%slevel %s|r  -  %s%s"):format(col, levels(e), e.zone, e.doors and ("  -  one of " .. e.doors .. " entrances") or ""))
         r:Show()
       else
         r:Hide()

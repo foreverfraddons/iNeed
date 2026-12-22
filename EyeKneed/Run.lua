@@ -300,7 +300,7 @@ end
 -- a dungeon's "route": no loop to walk - EyeKneed takes you to its entrance and says who to kill inside
 function U.ToDungeon(route)
   I:Print(("%s: kill %s inside %s - taking you to the entrance."):format(I.Catalog.ItemName(route.item), R.KillNames(route), route.zoneName))
-  I:Go({ key = "dng:" .. route.dungeon, name = route.zoneName .. " (entrance)", pt = R.Pt(route, 1), sure = true }, "guide", true)
+  I:Go({ key = "dng:" .. route.dungeon .. (route.door and (":" .. route.door) or ""), name = route.zoneName .. " (entrance)", pt = R.Pt(route, 1), sure = true }, "guide", true)
 end
 function U.Ask(route)
   if not route then return end

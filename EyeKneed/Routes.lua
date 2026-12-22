@@ -1098,6 +1098,9 @@ function R.Build(item, extra)
           if src.lo and (not d.lo or src.lo < d.lo) then d.lo = src.lo end
           if src.hi and (not d.hi or src.hi > d.hi) then d.hi = src.hi end
           if src.elite then d.elite = true end
+          -- (where they stand inside: for picking the door nearest them - r68)
+          d.pts = d.pts or {}
+          for j = 2, #g - 1, 2 do if #d.pts < 200 then d.pts[#d.pts + 1] = { g[j], g[j + 1], src.w } end end
         end
       end
     end
@@ -1115,7 +1118,44 @@ function R.Build(item, extra)
       }
       -- (after the open world's camps: a dungeon run is a longer trip)
       route.score = d.w * 1000 / 900 * math.min(1, d.n / 10) * 0.5
-      out[#out + 1] = route
+      -- (r68, user 2026-12-22: "Dungeons with multiple entrances should have multiple options for routes") one route
+      -- per door, the door that puts you nearest them first; a farther door scores a little less
+      local EA = EverArrow
+      local doors = EA and EA.Doors and EA.Doors(inst)
+      if doors and #doors > 1 then
+        local reach = {}
+        for k, dr in ipairs(doors) do
+          local sum, ws = 0, 0
+          for _, p in ipairs(d.pts or {}) do
+            local dd = math.sqrt((p[1] - (dr.inx or 0)) ^ 2 + (p[2] - (dr.iny or 0)) ^ 2)
+            sum, ws = sum + dd * p[3], ws + p[3]
+          end
+          reach[k] = ws > 0 and sum / ws or math.huge
+        end
+        local order = {}
+        for k in ipairs(doors) do order[#order + 1] = k end
+        table.sort(order, function(a, b) return reach[a] < reach[b] end)
+        local best = reach[order[1]]
+        for rank, k in ipairs(order) do
+          local dr = doors[k]
+          -- (a door into another wing - Scarlet Monastery's, Dire Maul's - doesn't lead to them: left out)
+          if rank > 1 and not (reach[k] < math.huge and best < math.huge and reach[k] <= best + 150) then break end
+          local rr = {}
+          for kk, vv in pairs(route) do rr[kk] = vv end
+          local zz = R.ZoneAt(dr.i, dr.x, dr.y)
+          rr.id = route.id .. ":" .. k
+          rr.inst, rr.ui, rr.door = dr.i, zz and zz.ui or route.ui, dr.name
+          rr.zoneName = d.e.name .. " - " .. dr.name
+          rr.zone = rr.zoneName .. " (dungeon)"
+          rr.stops = { { x = dr.x, y = dr.y, n = 1, w = d.w } }
+          rr.reach = reach[k] < math.huge and math.floor(reach[k]) or nil
+          local f = (best and best > 0 and reach[k] < math.huge) and math.max(0.5, math.min(1, (best + 40) / (reach[k] + 40))) or 1
+          rr.score = route.score * f * (rank == 1 and 1 or 0.98)
+          out[#out + 1] = rr
+        end
+      else
+        out[#out + 1] = route
+      end
     end
     table.sort(out, function(a, b) return a.score > b.score end)
     routeCache[ck] = out

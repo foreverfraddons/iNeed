@@ -73,7 +73,10 @@ function F.Plan()
       for _, r in ipairs(list) do
         local can, w = Rt.Need(r)
         if r.dungeon then
-          dungeons[#dungeons + 1] = r.zoneName          -- (no loop to plan: listed, Where leads to the entrance)
+          -- (no loop to plan: listed, Where leads to the entrance; a dungeon once, whichever door - r68)
+          dungeons.seen = dungeons.seen or {}
+          local dn = r.dungeon or r.zoneName
+          if not dungeons.seen[dn] then dungeons.seen[dn] = true; dungeons[#dungeons + 1] = r.door and r.zoneName:gsub(" %- " .. r.door:gsub("%p", "%%%0") .. "$", "") or r.zoneName end
         elseif can then
           local fit = 1 / (1 + Rt.LevelMiss(r, lvl))
           local v = (r.score or 0) * fit
