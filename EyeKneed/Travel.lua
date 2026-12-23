@@ -105,8 +105,31 @@ end
 
 -- ------------------------------------------------------------------ what you know
 TR.version = 0
-function TR:Known(id) return I.char ~= nil and I.char.taxi[id] == true end
-function TR:KnownCount() local n = 0; for _ in pairs(I.char and I.char.taxi or {}) do n = n + 1 end return n end
+-- (EverArrow keeps the list - learned from open flight maps and "new flight path" only. The world map isn't asked:
+-- WoW Forever calls every flight master found there, learned or not - request R-1 / ticket T-0023, 2026-12-22)
+local function eaTravel()
+  local e = rawget(_G, "EverArrow")
+  local t = type(e) == "table" and e.Travel
+  return type(t) == "table" and type(t.Known) == "function" and t or nil
+end
+function TR:Known(id)
+  local t = eaTravel()
+  if t then
+    local ok, k = pcall(t.Known, t, id)
+    if ok and k then return true end
+  end
+  return I.char ~= nil and I.char.taxi[id] == true
+end
+function TR:KnownCount()
+  local t = eaTravel()
+  local n = 0
+  for _ in pairs(I.char and I.char.taxi or {}) do n = n + 1 end
+  if t and t.KnownCount then
+    local ok, k = pcall(t.KnownCount, t)
+    if ok and type(k) == "number" and k > n then n = k end
+  end
+  return n
+end
 local function setKnown(id)
   if not id or I.char.taxi[id] then return end
   I.char.taxi[id] = true
@@ -280,32 +303,6 @@ watch:SetScript("OnUpdate", function(s, el)
   onTaxi = now
 end)
 
--- the world map's flight points (Kalimdor 1414, Eastern Kingdoms 1415): where the game says plainly whether
--- you've found one (isUndiscovered / state), those count as known without opening a flight map.
--- Only an explicit answer is trusted; nothing is assumed.
-TR.mapProbe = nil
-function TR:ReadWorldMap()
-  if not (C_TaxiMap and C_TaxiMap.GetTaxiNodesForMap) then TR.mapProbe = "no API" return 0 end
-  load()
-  local v, got, flagged = TR.version, 0, 0
-  for _, map in ipairs({ 1414, 1415 }) do
-    local ok, list = pcall(C_TaxiMap.GetTaxiNodesForMap, map)
-    for _, t in ipairs(ok and type(list) == "table" and list or {}) do
-      got = got + 1
-      local found
-      if type(t.isUndiscovered) == "boolean" and not I.Secret(t.isUndiscovered) then found = not t.isUndiscovered
-      elseif type(t.state) == "number" and not I.Secret(t.state) then found = (t.state == 0 or t.state == 1) end
-      if found ~= nil then flagged = flagged + 1 end
-      local n = found and (byId[t.nodeID] or (type(t.name) == "string" and not I.Secret(t.name) and byName[t.name:lower()]))
-      if n then setKnown(n.id) end
-    end
-  end
-  TR.mapProbe = got .. " points, " .. flagged .. " with a found / not found answer"
-  if TR.version ~= v then I:Fire("IN_TAXI_LEARNED") end
-  return TR.version - v
-end
-I:On("PLAYER_ENTERING_WORLD", function() I.After(2, function() pcall(TR.ReadWorldMap, TR) end) end)
-
 -- your own side's flight master nearest a point (any you know or not)
 function TR:NearestMine(pt)
   load()
@@ -320,8 +317,7 @@ function TR:NearestMine(pt)
 end
 
 I:Command("flights", "the flight paths EyeKneed knows for this character", function()
-  pcall(TR.ReadWorldMap, TR)
-  I:Print("Flight paths known: " .. TR:KnownCount() .. " (world map: " .. tostring(TR.mapProbe) .. "). Open any flight master's map to fill them in.")
+  I:Print("Flight paths known: " .. TR:KnownCount() .. ". Open a flight master's map to fill them in.")
 end)
 
 -- ------------------------------------------------------------------ a planned flight

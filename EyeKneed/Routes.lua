@@ -978,6 +978,122 @@ function R.WayRound(inst, tour0, cost)
   return out, len, walk
 end
 
+-- ------------------------------------------------------------------ routes set by hand
+-- (user 2026-12-23) Some loops are better drawn by someone who walked them: those come with ForeverDB
+-- (froute) and replace the worked-out loop for everyone. ["<items>:<area>:<n>"] = { i = continent, t = when,
+-- n = { x, y, kind, ... } }, kind 0 = a stop, 1 = a bend on the way. EyeKneedCollect.froute (this account's) counts
+-- too; the newest of the two wins, { del = true, t } = back to the worked-out one.
+local HAND_R = 45                       -- a hand-set stop gathers the spots this close to it
+function R.HandKey(route)
+  local items = {}
+  for k, it in ipairs(route.items or { route.item }) do items[k] = it end
+  table.sort(items)
+  return table.concat(items, "+") .. ":" .. route.area .. ":" .. (route.part or 1), table.concat(items, "+") .. ":" .. route.area .. ":"
+end
+local function handEntries(prefix)
+  local out = {}
+  for _, src in ipairs({ DB().froute or {}, EyeKneedCollect and type(EyeKneedCollect.froute) == "table" and EyeKneedCollect.froute or {} }) do
+    for k, e in pairs(src) do
+      if type(k) == "string" and k:sub(1, #prefix) == prefix and type(e) == "table" then
+        if not out[k] or (tonumber(e.t) or 0) >= (tonumber(out[k].t) or 0) then out[k] = e end
+      end
+    end
+  end
+  return out
+end
+local function centre(n, step, x, y)
+  local sx, sy, m = 0, 0, 0
+  for j = 1, #n, step do sx, sy, m = sx + (x(n, j) or 0), sy + (y(n, j) or 0), m + 1 end
+  return sx / math.max(m, 1), sy / math.max(m, 1)
+end
+-- a number for a new hand-set loop: the route's own, unless another part's loop is saved under it already
+function R.NewHandKey(route)
+  if route.handKey then return route.handKey end
+  local key, prefix = R.HandKey(route)
+  local have = handEntries(prefix)
+  local n = 1
+  while have[key] and not have[key].del and n < 100 do key = prefix .. n; n = n + 1 end
+  return key
+end
+
+-- put these stops on a route ({ x, y, via }): what each one gathers, the loop's length and its score come from them
+-- (at: which of them a run on this route goes on with)
+function R.SetStops(route, list, at)
+  local old = route.stops
+  route.allPts = route.allPts or {}
+  local stops, spots, w, taken = {}, 0, 0, {}
+  for k, s in ipairs(list) do
+    stops[k] = { x = s.x, y = s.y, via = s.via and true or nil, n = 0, w = 0, pts = {} }
+  end
+  for _, p in ipairs(route.allPts) do
+    local best, bd
+    for _, st in ipairs(stops) do
+      local d = math.sqrt((p[1] - st.x) ^ 2 + (p[2] - st.y) ^ 2)
+      if not st.via and d <= HAND_R and (not bd or d < bd) then best, bd = st, d end
+    end
+    if best then
+      best.pts[#best.pts + 1] = p
+      best.n, best.w = best.n + 1, best.w + (p[4] or 0)
+      spots, w = spots + 1, w + (p[4] or 0)
+    end
+  end
+  route.stops, route.len = stops, #stops > 1 and loopLen(stops) or 0
+  route.walk = route.len
+  if spots > 0 then route.spots, route.weight = spots, w end
+  route.score = (route.weight or 0) * 1000 / (route.len + 1500) * (route.rec and 1.3 or 1)
+  route.meshed, route.round, route.hand = true, true, true
+  if I.Run and I.Run.Remapped then pcall(I.Run.Remapped, route, old, at) end
+  if R.Redraw then pcall(R.Redraw) end
+  return route
+end
+local function applyHand(route, e, k)
+  local list = {}
+  for j = 1, #e.n - 2, 3 do
+    local x, y = tonumber(e.n[j]), tonumber(e.n[j + 1])
+    if x and y then list[#list + 1] = { x = x, y = y, via = tonumber(e.n[j + 2]) == 1 } end
+  end
+  local real = 0
+  for _, s in ipairs(list) do if not s.via then real = real + 1 end end
+  if real < 2 then return end
+  route.handKey = k
+  R.SetStops(route, list)
+end
+-- a zone can have several parts, and which one is number 1 can change with the data: each saved loop goes to the one
+-- part it lies nearest to, each part gets one loop at most
+local function handSet(routes)
+  local byPrefix = {}
+  for _, r in ipairs(routes) do
+    if r.part then
+      local _, prefix = R.HandKey(r)
+      byPrefix[prefix] = byPrefix[prefix] or {}
+      table.insert(byPrefix[prefix], r)
+    end
+  end
+  for prefix, list in pairs(byPrefix) do
+    local pairsOf = {}
+    for k, e in pairs(handEntries(prefix)) do
+      if not e.del and type(e.n) == "table" and #e.n >= 6 then
+        local ex, ey = centre(e.n, 3, function(n, j) return tonumber(n[j]) end, function(n, j) return tonumber(n[j + 1]) end)
+        for _, r in ipairs(list) do
+          if e.i == r.inst then
+            local rx, ry = centre(r.stops, 1, function(n, j) return n[j].x end, function(n, j) return n[j].y end)
+            local d = math.sqrt((ex - rx) ^ 2 + (ey - ry) ^ 2)
+            if #list == 1 or d < 900 then pairsOf[#pairsOf + 1] = { d = d, e = e, k = k, r = r } end
+          end
+        end
+      end
+    end
+    table.sort(pairsOf, function(a, b) if a.d ~= b.d then return a.d < b.d end return a.k < b.k end)
+    local usedE, usedR = {}, {}
+    for _, p in ipairs(pairsOf) do
+      if not usedE[p.k] and not usedR[p.r] then
+        usedE[p.k], usedR[p.r] = true, true
+        applyHand(p.r, p.e, p.k)
+      end
+    end
+  end
+end
+
 -- ------------------------------------------------------------------ every route for an item
 local routeCache = {}
 local GATHER_KINDS = { mining = true, herb = true, fish = true, clam = true, pickup = true }
@@ -1194,7 +1310,7 @@ function R.Build(item, extra)
               zone = nAreas > 1 and (e.z.name .. " (" .. partOf(e.z, sx / #kept, sy / #kept) .. ")") or e.z.name,
               zoneName = e.z.name, stops = stops, len = len, walk = walk, spots = #kept, weight = w,
               kind = nk > 1 and "mixed" or srcs.kind, kinds = kinds, skill = skill, keys = keys, counts = cs,
-              rec = guides[e.z.name] or false, dropped = #pts - #kept,
+              rec = guides[e.z.name] or false, dropped = #pts - #kept, part = k, allPts = pts,
             }
             -- (a few spots in a tiny loop aren't a farm: nodes take minutes to come back - the + 1500 weighs that in;
             -- the walk-weighed length counts, so a loop over rough ground ranks lower than its straight length)
@@ -1205,6 +1321,7 @@ function R.Build(item, extra)
       end
     end
   end
+  handSet(out)
   table.sort(out, function(a, b) return a.score > b.score end)
   routeCache[ck] = out
   R.RefineList(out)
@@ -1701,6 +1818,7 @@ function drawMapNow()
   end
 end
 R.DrawMap = drawMap
+function R.Shown() return shownRoute end
 R._wm = wm
 function R.HookMap()
   if mapHooked or not WorldMapFrame then return end

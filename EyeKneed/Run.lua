@@ -584,6 +584,7 @@ local function aimStop()
   local pt = R.Pt(r.route, r.idx)
   busy = true
   local st = r.route.stops[r.idx]
+  r.at, r.near, r.nearT, r.trying = st, nil, nil, 0
   TK:Aim({ pt = pt, label = st.via and (r.route.zone .. " - the way round") or ("%s %d/%d"):format(r.route.zone, r.idx, #r.route.stops),
     sub = itemName(r.route.item) .. " route", key = "route:" .. r.route.id, radius = STOP_R, final = false,
     stay = true, mode = "waypoint" })
@@ -595,10 +596,28 @@ function U.Next()
   local r = run
   if not (r and r.phase == "run") then return end
   local n = #r.route.stops
-  r.idx = r.idx % n + 1
-  if r.idx == r.first then r.lap = r.lap + 1 end
+  -- (stops you couldn't get to this run are passed over - unless that's all of them)
+  for _ = 1, n do
+    r.idx = r.idx % n + 1
+    -- (a new lap: every stop gets another try)
+    if r.idx == r.first then r.lap = r.lap + 1; r.cantReach = {} end
+    if not r.cantReach[r.route.stops[r.idx]] then break end
+  end
   r.visited = r.visited + 1
   aimStop()
+end
+-- half a minute of moving about near a stop without getting any closer: it can't be got to (in the
+-- water, up a cliff, inside a rock) -> on to the next one instead of standing there for good
+local STUCK_NEAR, STUCK_SECS = 80, 30
+local function stuckAt(r, here, pt, dt)
+  local moved = r.lastPos and D.Dist(here, r.lastPos) or 0
+  r.lastPos = { i = here.i, x = here.x, y = here.y }
+  local d = D.Dist(here, pt)
+  if not r.near or d < r.near - 3 then r.near, r.trying = d, 0; return false end
+  if d > STUCK_NEAR then r.near, r.trying = d, 0; return false end
+  if moved < 0.3 or (InCombatLockdown and InCombatLockdown()) or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) or I.OnTaxi() then return false end
+  r.trying = (r.trying or 0) + dt
+  return r.trying >= STUCK_SECS
 end
 local function begin()
   local r = run
@@ -608,6 +627,7 @@ local function begin()
   for _, g in ipairs(r.goals or {}) do g.bag0 = bagCount(g.item) end
   local idx = R.Entry(r.route, D:PlayerPos())
   r.idx, r.first = idx, idx
+  r.at, r.near, r.trying = r.route.stops[idx], nil, 0
   busy = true
   TK:Stop("route")
   busy = false
@@ -635,10 +655,14 @@ function U.Tick()
   local r = run
   if not r then return end
   local here = D:PlayerPos()
+  local t = now()
+  local dt = math.min(1, t - (r.tickAt or t))
+  r.tickAt = t
   if not here or here.i ~= r.route.inst then return end
   if r.phase == "travel" then
     local _, d = R.Entry(r.route, here)
-    if d and d <= START_R then begin() end
+    if d and d <= START_R then begin()
+    elseif d and d <= STUCK_NEAR * 1.5 and r.to and stuckAt(r, here, r.to, dt) then begin() end
   elseif r.phase == "run" and r.spots then
     if r.goal and goalGot(r) >= r.goal then U.Finish("goal") end
   elseif r.phase == "run" then
@@ -646,7 +670,16 @@ function U.Tick()
     local d0 = D.Dist(here, R.Pt(r.route, r.idx))
     local nxt = r.idx % n + 1
     local d1 = D.Dist(here, R.Pt(r.route, nxt))
-    if d1 < d0 and d1 < STOP_R * 1.6 then U.Next() end
+    if d1 < d0 and d1 < STOP_R * 1.6 then U.Next()
+    elseif d0 and n > 2 and stuckAt(r, here, R.Pt(r.route, r.idx), dt) then
+      local st = r.route.stops[r.idx]
+      r.cantReach[st] = true
+      local left = 0
+      for _, s in ipairs(r.route.stops) do if not r.cantReach[s] then left = left + 1 end end
+      if left < 2 then r.cantReach = {} end
+      if not st.via then I:Print("Can't get any closer to that stop - on to the next one.") end
+      U.Next()
+    end
     if r.goal and goalGot(r) >= r.goal then U.Finish("goal") end
   end
 end
@@ -680,15 +713,23 @@ function U.Start(route, goalItem, n)
   local total = 0
   for _, g in ipairs(goals or {}) do total = total + g.n end
   run = { route = route, phase = "travel", goals = goals, goalItem = goals and goals[1].item or route.item, goal = goals and total or nil,
-    items = {}, junk = {}, money = 0, nodes = 0, kills = 0, seen = {}, lap = 0, visited = 0, idx = 1, first = 1 }
+    items = {}, junk = {}, money = 0, nodes = 0, kills = 0, seen = {}, lap = 0, visited = 0, idx = 1, first = 1, cantReach = {} }
   if not panel then buildPanel() end
   panel:Show()
   U.Paint()
   local here = D:PlayerPos()
-  local k, d = R.Entry(route, here)
+  local _, d = R.Entry(route, here)
   if d and d <= START_R then begin() return end
-  -- (to the nearest stop: the guide picks flights, boats, your hearthstone)
-  local c = { name = route.zone .. " route (" .. itemName(route.item) .. ")", pt = R.Pt(route, k), key = "route:" .. route.id }
+  U.LeadToStart()
+end
+-- to the route's nearest stop: the guide picks flights, boats, your hearthstone
+function U.LeadToStart()
+  local r = run
+  if not (r and r.phase == "travel") then return end
+  local k = R.Entry(r.route, D:PlayerPos())
+  r.to = R.Pt(r.route, k)
+  r.near, r.trying = nil, 0
+  local c = { name = r.route.zone .. " route (" .. itemName(r.route.item) .. ")", pt = R.Pt(r.route, k), key = "route:" .. r.route.id }
   busy = true
   I:Go(c, "guide")
   busy = false
@@ -709,16 +750,35 @@ I:On("PLAYER_LOGIN", function()
 end)
 function U.Index() return run and run.idx end
 -- the route got its turns put in (worked out in the background): the stop you're on keeps its place
-function U.Remapped(route, old)
+function U.Remapped(route, old, at)
   local r = run
   if not r or r.route ~= route then return end
   local function find(st)
     for k, s in ipairs(route.stops) do if s == st then return k end end
     return 1
   end
-  local cur, first = old[r.idx], old[r.first]
-  r.idx, r.first = find(cur), find(first)
-  if r.phase == "run" and aimStop then aimStop() end
+  if r.phase == "travel" then
+    -- (still on your way to it: the stop you were being led to may be gone - one you can't walk to is left out once
+    -- the loop is worked out, and the arrow stayed on it for good: user 2026-12-23 "Route is stuck here")
+    for _, s in ipairs(route.stops) do
+      if r.to and math.abs(s.x - r.to.x) < 0.5 and math.abs(s.y - r.to.y) < 0.5 then return end
+    end
+    U.LeadToStart()
+    return
+  end
+  -- (the stop you're on by itself, not by its number: the list may have changed more than once since)
+  local cur, first = r.at or old[r.idx], old[r.first]
+  local k = find(cur)
+  if route.stops[k] ~= cur and cur then
+    local bd
+    for j, s in ipairs(route.stops) do
+      local d = (s.x - cur.x) ^ 2 + (s.y - cur.y) ^ 2
+      if not bd or d < bd then k, bd = j, d end
+    end
+  end
+  if at and route.stops[at] then k = at end
+  r.idx, r.first = k, find(first)
+  if r.phase == "run" and not r.spots and aimStop then aimStop() end
 end
 function U.Current() return run end
 

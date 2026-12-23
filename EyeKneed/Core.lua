@@ -6,7 +6,7 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.50"
-I.REV = 69
+I.REV = 70
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- WoW 12 "secret" values (GUIDs / names in some situations): never touch them as strings
@@ -183,6 +183,8 @@ function I:InitDB()
   -- what EyeKneed learns about the ground as you walk (account): trail, zcross, pathk, avoid
   EyeKneedCollect = type(EyeKneedCollect) == "table" and EyeKneedCollect or {}
   I.db, I.char = EyeKneedDB, EyeKneedChar
+  -- (once: the flight masters read off the world map were all of them, learned or not - EverArrow keeps the real list)
+  if I.char.taxiV ~= 2 then I.char.taxi = {}; I.char.taxiV = 2 end
 end
 
 I:On("ADDON_LOADED", function(name)
