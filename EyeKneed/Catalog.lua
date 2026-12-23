@@ -27,6 +27,7 @@ C.ICONS = {
   auction = "Interface\\Minimap\\Tracking\\Auctioneer",
   lockpick = ICON .. "INV_Misc_Key_03",
   ammo = ICON .. "INV_Ammo_Arrow_02",
+  reagent = ICON .. "INV_Misc_Rune_06",
   anvil = ICON .. "INV_Hammer_20",
   forge = ICON .. "Spell_Fire_FlameBlades",
   bank = ICON .. "INV_Misc_Bag_07",
@@ -375,6 +376,16 @@ local TRADE_WORDS = { "trade good", "trade suppl", "tradesman", "tradeswoman" }
 local AMMO_WORDS = { "ammunition", "bowyer", "fletch", "gunsmith" }
 -- the arrows and bullets vendors sell (their ForeverDB rows carry no item class)
 local AMMO = { arrow = { 2512, 2515, 3030, 11285, 19316 }, bullet = { 2516, 2519, 3033, 11284, 19317 } }
+-- the spell reagents vendors sell, by the class that uses them (user 2026-12-23: "Add reagent vendor to main list")
+C.REAGENTS = {
+  MAGE = { 17020, 17031, 17032 },                             -- Arcane Powder, Runes of Teleportation / Portals
+  PRIEST = { 17028, 17029 },                                  -- Holy / Sacred Candle
+  PALADIN = { 17033, 21177 },                                 -- Symbol of Divinity / Kings
+  DRUID = { 17034, 17035, 17036, 17037, 17038, 17021, 17026 }, -- seeds, Wild Berries, Wild Thornroot
+  SHAMAN = { 17030 },                                         -- Ankh
+  WARLOCK = { 5565, 16583 },                                  -- Infernal Stone, Demonic Figurine
+  ROGUE = { 5140 },                                           -- Flash Powder: poison vendors and shady dealers
+}
 -- classes that shoot a bow, a gun or a crossbow
 C.AMMO_CLASS = { HUNTER = true, WARRIOR = true, ROGUE = true }
 
@@ -385,7 +396,7 @@ function C:Build()
   local DB = D.db
   local spf = DB.spf or {}
   local learnedRep, learnedSell = I.db.repair or {}, I.db.sells or {}
-  for _, k in ipairs({ "repair", "food", "inn", "stable", "class", "bank", "auction", "trade", "ammo" }) do byService[k] = {} end
+  for _, k in ipairs({ "repair", "food", "inn", "stable", "class", "bank", "auction", "trade", "ammo", "reagent" }) do byService[k] = {} end
   -- who sells arrows / bullets: the vendor ammunition (ForeverDB's vendor lists hold 30 vendors an
   -- item, so every kind is looked at) and any item of the Projectile class; plus the recorded lists
   local arrowV, bulletV = {}, {}
@@ -402,6 +413,22 @@ function C:Build()
   for v, l in pairs(DB.vendx or {}) do
     for it in pairs(l) do
       if C.ARROWS[it] then arrowV[v] = true elseif C.BULLETS[it] then bulletV[v] = true end
+    end
+  end
+  -- who sells spell reagents: a rogue's are sold by other people than everyone else's, so those only count for rogues
+  local reagV, myReag = {}, {}
+  for _, it in ipairs(C.REAGENTS[I.player.class] or {}) do myReag[it] = true end
+  for cls, l in pairs(C.REAGENTS) do
+    if cls ~= "ROGUE" or I.player.class == "ROGUE" then
+      for _, it in ipairs(l) do
+        for _, v in ipairs(DB.vend and DB.vend[it] or {}) do
+          reagV[v] = reagV[v] or {}
+          if myReag[it] then reagV[v].mine = true end
+        end
+        for v, have in pairs(DB.vendx or {}) do
+          if have[it] then reagV[v] = reagV[v] or {}; if myReag[it] then reagV[v].mine = true end end
+        end
+      end
     end
   end
   for _, id in ipairs(spf.Food or {}) do for _, v in ipairs(DB.vend and DB.vend[id] or {}) do foodV[v] = true end end
@@ -459,6 +486,9 @@ function C:Build()
         if hasAny(low, TRADE_WORDS) then byService.trade[id] = true end
         if arrowV[id] or bulletV[id] then byService.ammo[id] = { arrow = arrowV[id], bullet = bulletV[id] }
         elseif hasAny(low, AMMO_WORDS) then byService.ammo[id] = { maybe = true } end
+        -- spell reagents: by stock, else by title ("Reagent Vendor")
+        if reagV[id] then byService.reagent[id] = reagV[id]
+        elseif low:find("reagent", 1, true) then byService.reagent[id] = { maybe = true } end
         if does("i") or (not known and low == "innkeeper") then byService.inn[id] = true end
         if does("s") or (not known and (low == "stable master" or low:find("^stablemaster"))) then byService.stable[id] = true end
         if does("b") or (not known and low == "banker") then byService.bank[id] = true end
@@ -625,6 +655,31 @@ local function findAmmo(here)
     local a, b = bestFor(c.id, C.ARROWS), bestFor(c.id, C.BULLETS)
     if a then c.lines[#c.lines + 1] = "Arrows for your level: " .. a end
     if b then c.lines[#c.lines + 1] = "Bullets for your level: " .. b end
+  end
+  return list
+end
+-- the ones who sell your class's reagents first; the others are listed too, after them
+local function findReagent(here)
+  local own = C.REAGENTS[I.player.class]
+  local list = sortCands(npcCands(byService.reagent, here, function(c, v)
+    if v.maybe then
+      c.sure = false
+      c.tags[#c.tags + 1] = "may sell reagents"
+      if own then c.rankAdd = 3000 end
+    elseif own and not v.mine then
+      c.rankAdd = 5e6          -- (no use to you: after every one who does sell them, however far)
+      c.tags[#c.tags + 1] = "not known to sell your class's reagents"
+    end
+  end), here)
+  if own then
+    for _, c in ipairs(list) do
+      local have, names = {}, {}
+      for _, it in ipairs(stockOf(c.id) or {}) do have[it] = true end
+      for _, it in ipairs(own) do
+        if have[it] then names[#names + 1] = D.db.item[it] and D.db.item[it][1] or C.ItemName(it) end
+      end
+      if #names > 0 then c.lines[#c.lines + 1] = "For your class: " .. table.concat(names, ", ") end
+    end
   end
   return list
 end
@@ -1165,6 +1220,8 @@ function C:Queries()
     { quick = true, kw = "stable stables pet hunter" })
   list[#list + 1] = q("trade", "Trade goods", C.ICONS.trade, function(here) return sortCands(npcCands(byService.trade, here), here) end,
     { quick = true, kw = "trade goods supplies tradesman thread flux vial dye salt reagent materials" })
+  list[#list + 1] = q("reagent", "Reagent vendor", C.ICONS.reagent, findReagent,
+    { quick = true, kw = "reagent reagents vendor spell rune candle symbol ankh seed powder arcane holy teleportation portals flash" })
   -- (ammunition: in the list for the classes that shoot, in the hidden list for the others - C.NEED)
   list[#list + 1] = q("ammo", "Ammunition", C.ICONS.ammo, findAmmo, { quick = true, kw = "ammunition ammo arrows bullets shot bowyer gunsmith fletcher" })
   list[#list + 1] = q("class", cls .. " trainer", C.ICONS.class, findClass,
@@ -1196,7 +1253,7 @@ function C:Queries()
   -- every other title in the game: "Reagent Vendor", "Weapon Master", "Guild Master" ...
   for low, g in pairs(subs) do
     if low ~= "innkeeper" and low ~= "stable master" and low ~= "banker" and low ~= "auctioneer"
-      and low ~= cls:lower() .. " trainer" then
+      and low ~= cls:lower() .. " trainer" and low ~= "reagent vendor" and low ~= "reagents vendor" then
       -- (only the ones standing somewhere ForeverDB knows)
       local ids = {}
       for _, id in ipairs(g.ids) do
@@ -1213,6 +1270,18 @@ function C:Queries()
   C.queries = list
   C.byId = {}
   for _, e in ipairs(list) do e.low = e.label:lower(); C.byId[e.id] = e end
+  -- (these titles are the "Reagent vendor" row now: favourites saved under the old names become it, once)
+  local favs, has = I.db and I.db.favs or {}, false
+  for i = 1, #favs do
+    local f = favs[i]
+    if f.id == "sub:reagent vendor" or f.id == "sub:reagents vendor" then f.id = "reagent" end
+  end
+  for i = #favs, 1, -1 do
+    if favs[i].id == "reagent" and (favs[i].kind or "q") == "q" then
+      if has then table.remove(favs, i) end
+      has = true
+    end
+  end
   return list
 end
 -- the short list: the quick ones, then a row for each profession this character has (Professions.lua),
@@ -1286,7 +1355,9 @@ function C:Quick(all)
     local pos = {}
     for i, k in ipairs(order) do pos[k] = i end
     -- (the dungeons row, new 2026-12-19: on top until you move it)
-    for i, e in ipairs(out) do e._at = pos[C.OrderKey(e)] or (e.id == "dungeons" and 0) or (1000 + i) end
+    for i, e in ipairs(out) do e._at = pos[C.OrderKey(e)] or (e.id == "dungeons" and 0)
+      -- (the reagent row, new 2026-12-23: right under Trade goods until you move it)
+      or (e.id == "reagent" and pos.trade and pos.trade + 0.5) or (1000 + i) end
     table.sort(out, function(x, y) return x._at < y._at end)
   end
   -- (without the hidden ones: slid away - EyeKneedDB.hidden - or not for this character)
