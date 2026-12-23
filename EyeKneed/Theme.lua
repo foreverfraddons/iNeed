@@ -233,6 +233,14 @@ function T.Panel(f, solid)
   return f
 end
 
+-- a window that comes to the front when it opens or is clicked, so two EyeKneed windows never draw into each other
+-- (user 2026-12-22: "Menus buggy when starting a route, looks sloppy")
+function T.Front(f)
+  f:SetToplevel(true)
+  f:HookScript("OnShow", function(s) s:Raise() end)
+  return f
+end
+
 -- a frame's saved spot: store = { point, x, y }
 function T.Place(f, store, point, x, y)
   f:ClearAllPoints()

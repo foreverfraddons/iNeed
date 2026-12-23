@@ -250,6 +250,7 @@ local function build()
   S.page = f
   f:SetSize(W, 112 + ROWS * ROW_H)
   f:SetFrameStrata("DIALOG")
+  T.Front(f)
   f:SetClampedToScreen(true)
   f:EnableMouse(true)
   f:SetMovable(true)
@@ -495,6 +496,7 @@ function S.Frame() return S.page or build() end
 -- beside the auction house window (docked) or on its own
 function S.ShowPage(atAH)
   local f = S.Frame()
+  f:Raise()
   f:ClearAllPoints()
   local ah = ahFrame()
   if atAH and ah and ah:IsShown() then

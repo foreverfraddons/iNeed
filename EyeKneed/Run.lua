@@ -129,8 +129,15 @@ local function buildAsk()
   ask:SetSize(340, 380)
   T.Panel(ask, true)
   ask:SetFrameStrata("DIALOG")
-  ask:SetPoint("CENTER", 0, 60)
+  T.Front(ask)
+  -- (it can be moved - drag it anywhere - and opens where you left it: user 2026-12-22)
+  T.Place(ask, I.db.goalAt, "CENTER", 0, 60)
   ask:EnableMouse(true)
+  ask:SetMovable(true)
+  ask:SetClampedToScreen(true)
+  ask:RegisterForDrag("LeftButton")
+  ask:SetScript("OnDragStart", ask.StartMoving)
+  ask:SetScript("OnDragStop", function(s) s:StopMovingOrSizing(); I.db.goalAt = T.SaveSpot(s) end)
   tinsert(UISpecialFrames, "EyeKneedGoal")
   ask.title = T.Text(ask, 14, T.c.gold)
   ask.title:SetPoint("TOPLEFT", 14, -12)
@@ -159,17 +166,42 @@ local function buildAsk()
     -- (its own amount: - 20 +; Shift: by 20, else 5; clicking the row turns it on / off)
     b.plus = T.Button(b, "+", 20, 18)
     b.plus:SetPoint("RIGHT", -3, 0)
-    b.num = T.Text(b, 12, T.c.gold)
-    b.num:SetWidth(32)
-    b.num:SetJustifyH("CENTER")
-    b.num:SetPoint("RIGHT", b.plus, "LEFT", -1, 0)
+    -- (the amount is a box you can type in, like the shopping list's; 0 = not a goal)
+    local num = CreateFrame("EditBox", nil, b)
+    b.num = num
+    num:SetSize(36, 18)
+    num:SetPoint("RIGHT", b.plus, "LEFT", -2, 0)
+    num.bg = T.RFill(num, "bg")
+    T.Border(num, T.c.line)
+    num:SetFontObject(ChatFontNormal)
+    num:SetJustifyH("CENTER")
+    num:SetTextInsets(2, 2, 0, 0)
+    num:SetNumeric(true)
+    num:SetMaxLetters(4)
+    num:SetAutoFocus(false)
+    num:EnableMouse(true)
+    local function commit(e)
+      local it = e.item or b.item; e.item = nil
+      if not it or e.cancel then return end
+      local v = tonumber(e:GetText())
+      if v then ask.amount[it] = math.min(9999, math.max(0, v)) end
+      ask:Paint()
+    end
+    num:SetScript("OnEditFocusGained", function(e) e.item = b.item; e:HighlightText() end)
+    num:SetScript("OnEnterPressed", function(e) commit(e); e:ClearFocus() end)
+    num:SetScript("OnEditFocusLost", function(e) commit(e) end)
+    num:SetScript("OnEscapePressed", function(e) e.item = nil; e.cancel = true; e:ClearFocus(); e.cancel = nil; ask:Paint() end)
+    num:SetScript("OnEnter", function(e) GameTooltip:SetOwner(e, "ANCHOR_TOP"); GameTooltip:SetText("How many you want - type it (0 = not a goal)", 1, 1, 1); GameTooltip:Show() end)
+    num:SetScript("OnLeave", function() GameTooltip:Hide() end)
     b.minus = T.Button(b, "-", 20, 18)
-    b.minus:SetPoint("RIGHT", b.num, "LEFT", -1, 0)
+    b.minus:SetPoint("RIGHT", b.num, "LEFT", -2, 0)
     b.ch:SetPoint("RIGHT", b.minus, "LEFT", -6, 0)
     b.minus.tip, b.plus.tip = "5 fewer (Shift: 20)", "5 more (Shift: 20)"
     local function step(sign)
       local it = b.item
       if not it then return end
+      -- (- / + while typing: the typed amount first, then the step)
+      if b.num:HasFocus() then b.num:ClearFocus() end
       local by = IsShiftKeyDown and IsShiftKeyDown() and 20 or 5
       local cur = ask.amount[it] or 0
       local v = cur + sign * by
@@ -182,6 +214,7 @@ local function buildAsk()
     b:SetScript("OnClick", function(s)
       local it = s.item
       if not it then return end
+      if s.num:HasFocus() then s.num.cancel = true; s.num:ClearFocus(); s.num.cancel = nil end
       ask.amount[it] = ((ask.amount[it] or 0) > 0) and 0 or ask.default(it)
       ask:Paint()
     end)
@@ -246,6 +279,7 @@ local function buildAsk()
   ask.cancel = T.Button(ask, "x", 20, 20)
   ask.cancel:SetPoint("TOPRIGHT", -8, -8)
   ask.cancel:SetScript("OnClick", function() ask:Hide() end)
+  ask:HookScript("OnHide", function(s) for _, b in ipairs(s.opts) do if b.num:HasFocus() then b.num:ClearFocus() end end end)
   function ask:Paint()
     local shown = 0
     for i, b in ipairs(self.opts) do
@@ -257,7 +291,10 @@ local function buildAsk()
         b.name:SetText(itemName(o[1]))
         b.ch:SetText(o[2] >= 0.995 and "every time" or o[2] >= 0.001 and (o[2] >= 0.1 and ("%d%%"):format(math.floor(o[2] * 100 + 0.5)) or ("%.1f%%"):format(o[2] * 100)) or "sometimes")
         local k = self.amount[o[1]] or 0
-        b.num:SetText(k > 0 and k or "-")
+        -- (the list moved under the box while typing: the typing is dropped)
+        if b.num:HasFocus() and b.num.item ~= o[1] then b.num.cancel = true; b.num:ClearFocus(); b.num.cancel = nil end
+        if not b.num:HasFocus() then b.num:SetText(tostring(k)) end
+        b.num:SetTextColor(T.rgba(k > 0 and T.c.gold or T.c.dim))
         local on = k > 0
         T.SetBorderColor(b, T.rgba(on and T.c.gold or T.c.line))
         b.name:SetTextColor(T.rgba(on and T.c.gold or T.c.text))
@@ -334,6 +371,7 @@ function U.Ask(route)
   ask.amount = { [route.item] = ask.default(route.item) }
   ask:Fill()
   ask:Show()
+  ask:Raise()      -- (already open under another window: to the front again)
 end
 
 -- ------------------------------------------------------------------ the tracker (while running)
@@ -778,6 +816,7 @@ local function buildDone()
   done:SetSize(380, 460)
   T.Panel(done, true)
   done:SetFrameStrata("DIALOG")
+  T.Front(done)
   done:SetPoint("CENTER", 0, 40)
   done:EnableMouse(true)
   done:SetMovable(true)
