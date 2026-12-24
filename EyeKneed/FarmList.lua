@@ -10,7 +10,7 @@
 --   * the legs are ordered nearest-next from where you are (another continent counts as far).
 -- Start runs the first leg with a goal per thing; reaching them starts the next leg. "Where" on a row shows every
 -- route for it with its zone, levels and skill (the routes window).
--- Saved in EyeKneedDB.farm = { { item, want }, ... } (account-wide).
+-- Saved in EyeKneedChar.set.farm = { { item, want }, ... } (each character its own, r73).
 local I = EyeKneed
 local T = I.T
 local D = I.Data

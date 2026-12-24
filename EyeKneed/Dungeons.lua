@@ -92,9 +92,9 @@ function G.All()
     local doors = G.Doors(e[1])
     if doors then
       for _, d in ipairs(doors) do
-        local p = { i = d.i, x = d.x, y = d.y }
+        local p = { i = d.i, x = d.x, y = d.y, z = d.z }        -- (with its height: some portals lie under the ground)
         out[#out + 1] = { name = e[1] .. " - " .. d.name, base = e[1], door = d.name, doors = #doors, lo = e[2], hi = e[3],
-          kind = e[4], pt = p, zone = D:ZoneName(p) or "" }
+          kind = e[4], pt = p, zone = D:ZoneName(p) or "", key = d.key }
       end
     elseif pt then
       out[#out + 1] = { name = e[1], lo = e[2], hi = e[3], kind = e[4], pt = pt, zone = D:ZoneName({ i = pt.i, x = pt.x, y = pt.y }) or "" }
@@ -105,9 +105,25 @@ function G.All()
 end
 
 local function levels(e) return e.lo == e.hi and tostring(e.lo) or (e.lo .. "-" .. e.hi) end
+-- a locked door: what it takes, and whether you have it
+function G.KeyText(e)
+  if not e.key then return end
+  local name = I.Catalog.ItemName(e.key)
+  if EverArrow and EverArrow.DoorLocked and not EverArrow.DoorLocked(e) then return "you have its key (" .. name .. ")", true end
+  return "|cffff6152locked: " .. name .. "|r", false
+end
 local function cand(e)
-  return { key = "dng:" .. norm(e.name), name = e.name .. " (entrance)", pt = e.pt, sure = true, tags = { "level " .. levels(e),
+  local c = { key = "dng:" .. norm(e.name), name = e.name .. " (entrance)", pt = e.pt, sure = true, tags = { "level " .. levels(e),
     e.kind == "raid" and "raid" or nil }, lines = {}, icon = "Interface\\Icons\\INV_Misc_Key_13", dungeon = e }
+  local k, open = G.KeyText(e)
+  if k then
+    c.tags[#c.tags + 1] = k
+    if not open then
+      c.rankAdd = 3000
+      c.lines[#c.lines + 1] = "You need the key, somebody in your group who has it, or a rogue who can pick the lock."
+    end
+  end
+  return c
 end
 
 function G.Pin(e)
@@ -245,7 +261,7 @@ local function build()
       if e then
         local col = (lv < e.lo - 2) and "e05a4a" or (lv > e.hi + 5) and "9a9a9a" or "7fdc5a"
         r.name:SetText(e.name .. ((e.kind == "raid") and "  |cffe0b04a(raid)|r" or (e.kind == "forever") and "  |cff4fd1c5(Forever)|r" or ""))
-        r.sub:SetText(("|cff%slevel %s|r  -  %s%s"):format(col, levels(e), e.zone, e.doors and ("  -  one of " .. e.doors .. " entrances") or ""))
+        r.sub:SetText(("|cff%slevel %s|r  -  %s%s"):format(col, levels(e), e.zone, e.key and ("  -  " .. G.KeyText(e)) or e.doors and ("  -  one of " .. e.doors .. " entrances") or ""))
         r:Show()
       else
         r:Hide()

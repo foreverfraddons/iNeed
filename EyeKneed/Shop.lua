@@ -5,7 +5,7 @@
 -- beside it: each row searches the auction house for its item (and opens its offers, cheapest first);
 -- what you buy is counted off (commodities and single auctions bought there, or marked by hand), and
 -- "Never mind" takes an item off. Favourites: any row can be starred; the star beside the search box
--- shows them. Saved in EyeKneedChar.shop (each character its own, r72) / EyeKneedDB.favs (account-wide).
+-- shows them. Saved in EyeKneedChar.shop (each character its own, r72) / EyeKneedChar.set.favs.
 local I = EyeKneed
 local T = I.T
 local D = I.Data
@@ -252,7 +252,7 @@ end)
 I:On("AUCTION_HOUSE_CLOSED", function() AH.cur, AH.want = nil, nil; if S.page then S.page:Hide() end end)
 
 -- ------------------------------------------------------------------ the list window / the auction house page
-local ROWS, ROW_H, W = 9, 34, 362
+local ROWS, ROW_H, W = 9, 34, 420
 local function itemLink(id)
   local _, link = GetItemInfo and GetItemInfo(id)
   if type(link) == "string" and not I.Secret(link) then return link end

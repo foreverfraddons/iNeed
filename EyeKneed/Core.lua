@@ -6,7 +6,7 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.53"
-I.REV = 72
+I.REV = 73
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- WoW 12 "secret" values (GUIDs / names in some situations): never touch them as strings
@@ -177,12 +177,44 @@ local function readPlayer()
 end
 I.ReadPlayer = readPlayer
 
+-- each character has its own settings and lists (user 2026-12-24: "each character should have their own identity for
+-- everything"): these live in EyeKneedChar.set. What was learned about the world (prices, vendors, trainers, flight
+-- costs) stays shared by the account: it's the same for everybody.
+local PERSONAL = {}
+for k in ("button arrow guide minimap collect beacon line glow plates sound look hidden shown order runAt goalAt favs farm runs ahscan ahtip introDone hideTipSeen"):gmatch("%a+") do PERSONAL[k] = true end
+I.PERSONAL = PERSONAL
+local function copy(v)
+  if type(v) ~= "table" then return v end
+  local o = {}
+  for k, x in pairs(v) do o[k] = copy(x) end
+  return o
+end
+-- a character's first time: it starts from the settings the account had (EyeKneedDB keeps them as they were, for the
+-- next new character); the farm list and the finished runs go to the first character only
+local function ownSettings()
+  local c, g = EyeKneedChar, EyeKneedDB
+  if type(c.set) ~= "table" then
+    c.set = {}
+    for k in pairs(PERSONAL) do if k ~= "farm" and k ~= "runs" then c.set[k] = copy(g[k]) end end
+    if type(g.farm) == "table" and #g.farm > 0 then I.tookFarm = #g.farm end
+    c.set.farm, c.set.runs, g.farm, g.runs = g.farm, g.runs, nil, nil
+  end
+  local def = {}
+  for k, v in pairs(DEFAULT_GLOBAL) do if PERSONAL[k] then def[k] = v end end
+  fill(c.set, def)
+end
+local view = setmetatable({}, {
+  __index = function(_, k) if PERSONAL[k] then return EyeKneedChar.set[k] end return EyeKneedDB[k] end,
+  __newindex = function(_, k, v) if PERSONAL[k] then EyeKneedChar.set[k] = v else EyeKneedDB[k] = v end end,
+})
+
 function I:InitDB()
   EyeKneedDB = fill(EyeKneedDB or {}, DEFAULT_GLOBAL)
   EyeKneedChar = fill(EyeKneedChar or {}, DEFAULT_CHAR)
   -- what EyeKneed learns about the ground as you walk (account): trail, zcross, pathk, avoid
   EyeKneedCollect = type(EyeKneedCollect) == "table" and EyeKneedCollect or {}
-  I.db, I.char = EyeKneedDB, EyeKneedChar
+  ownSettings()
+  I.db, I.char = view, EyeKneedChar
   -- (once: the flight masters read off the world map were all of them, learned or not - EverArrow keeps the real list)
   if I.char.taxiV ~= 2 then I.char.taxi = {}; I.char.taxiV = 2 end
 end
@@ -196,6 +228,10 @@ I:On("PLAYER_LOGIN", function()
   if not I.db then I:InitDB() end
   readPlayer()
   I.ready = true
+  if I.tookFarm then
+    I:Print(("Every character has its own settings and lists now. The farm list you had (%d) is on this character."):format(I.tookFarm))
+    I.tookFarm = nil
+  end
   I:Fire("IN_READY")
 end)
 I:On("PLAYER_LEVEL_UP", function(level)

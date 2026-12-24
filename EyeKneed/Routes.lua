@@ -1107,7 +1107,12 @@ function R.Build(item, extra)
   for _, x in ipairs(extra or {}) do if x ~= item then more[#more + 1] = x end end
   table.sort(more)
   for _, x in ipairs(more) do items[#items + 1] = x end
-  local ck = table.concat(items, "+") .. ":" .. lv
+  -- (with the dungeon keys you have: a door opens up the moment you get its key)
+  local keys = ""
+  if EverArrow and EverArrow.DoorLocked then
+    for _, k in ipairs({ 7146, 6893, 12382, 18249 }) do keys = keys .. (EverArrow.DoorLocked({ key = k }) and "0" or "1") end
+  end
+  local ck = table.concat(items, "+") .. ":" .. lv .. ":" .. keys
   if routeCache[ck] then return routeCache[ck] end
   local srcs = R.Sources(item)
   if #items > 1 and GATHER_KINDS[srcs.kind] then
@@ -1255,7 +1260,13 @@ function R.Build(item, extra)
         for rank, k in ipairs(order) do
           local dr = doors[k]
           -- (a door into another wing - Scarlet Monastery's, Dire Maul's - doesn't lead to them: left out)
-          if rank > 1 and not (reach[k] < math.huge and best < math.huge and reach[k] <= best + 150) then break end
+          -- (but an open door of the same wing stays in when the nearest one is locked for you)
+          local near = rank == 1 or (reach[k] < math.huge and best < math.huge and reach[k] <= best + 150)
+          local first = doors[order[1]]
+          if not near and EA.DoorLocked and EA.DoorWing and EA.DoorLocked(first) and not EA.DoorLocked(dr) then
+            near = EA.DoorWing(inst, dr) == EA.DoorWing(inst, first)
+          end
+          if near then
           local rr = {}
           for kk, vv in pairs(route) do rr[kk] = vv end
           local zz = R.ZoneAt(dr.i, dr.x, dr.y)
@@ -1263,11 +1274,14 @@ function R.Build(item, extra)
           rr.inst, rr.ui, rr.door = dr.i, zz and zz.ui or route.ui, dr.name
           rr.zoneName = d.e.name .. " - " .. dr.name
           rr.zone = rr.zoneName .. " (dungeon)"
-          rr.stops = { { x = dr.x, y = dr.y, n = 1, w = d.w } }
+          rr.stops = { { x = dr.x, y = dr.y, z = dr.z, n = 1, w = d.w } }
           rr.reach = reach[k] < math.huge and math.floor(reach[k]) or nil
           local f = (best and best > 0 and reach[k] < math.huge) and math.max(0.5, math.min(1, (best + 40) / (reach[k] + 40))) or 1
+          -- (a locked door you have no key for: after the ones you can walk through)
+          if EA.DoorLocked and EA.DoorLocked(dr) then f = f * 0.4 end
           rr.score = route.score * f * (rank == 1 and 1 or 0.98)
           out[#out + 1] = rr
+          end
         end
       else
         out[#out + 1] = route
@@ -1427,7 +1441,7 @@ function R.Entry(route, here)
 end
 function R.Pt(route, k)
   local s = route.stops[k]
-  return s and { i = route.inst, x = s.x, y = s.y }
+  return s and { i = route.inst, x = s.x, y = s.y, z = s.z }
 end
 function R.LapTime(route) return route.len / LOOP_SPEED end
 function R.RealStops(route)
