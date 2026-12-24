@@ -1462,7 +1462,7 @@ local function itemIcon(id)
   return (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or C.ICONS.item
 end
 function C.ItemName(id)
-  local row = D.db.item and D.db.item[id]
+  local row = D:Load() and D.db.item and D.db.item[id]
   if row and row[1] then return row[1] end
   local n = GetItemInfo and GetItemInfo(id)
   return (type(n) == "string" and not I.Secret(n)) and n or ("Item " .. tostring(id))

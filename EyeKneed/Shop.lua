@@ -5,7 +5,7 @@
 -- beside it: each row searches the auction house for its item (and opens its offers, cheapest first);
 -- what you buy is counted off (commodities and single auctions bought there, or marked by hand), and
 -- "Never mind" takes an item off. Favourites: any row can be starred; the star beside the search box
--- shows them. Saved in EyeKneedDB.shop / EyeKneedDB.favs (account-wide).
+-- shows them. Saved in EyeKneedChar.shop (each character its own, r72) / EyeKneedDB.favs (account-wide).
 local I = EyeKneed
 local T = I.T
 local D = I.Data
@@ -17,10 +17,28 @@ local STAR = I.MEDIA .. "star"
 S.CART, S.STAR = CART, STAR
 
 local function db()
-  I.db.shop = I.db.shop or {}
   I.db.favs = I.db.favs or {}
   return I.db
 end
+-- each character's own list (user 2026-12-24: "Shopping lists should be saved character specific"). It was one list
+-- for the whole account: the first character to log in after the change takes that one over, the others start empty.
+local function lists()
+  local c = I.char
+  if type(c.shop) ~= "table" then
+    local old = I.db.shop
+    c.shop = {}
+    if type(old) == "table" and #old > 0 then c.shop, S.tookOver = old, #old end
+    I.db.shop = nil
+  end
+  return c
+end
+I:On("IN_READY", function()
+  lists()
+  if S.tookOver then
+    I:Print(("Every character has its own shopping list now. The one you had (%d) is on this character."):format(S.tookOver))
+    S.tookOver = nil
+  end
+end)
 local function changed() I:Fire("IN_SHOP_CHANGED") end
 
 -- ------------------------------------------------------------------ favourites
@@ -51,14 +69,14 @@ end
 
 -- ------------------------------------------------------------------ the list
 -- entries: { item, want, got, added }
-function S.List() return db().shop end
+function S.List() return lists().shop end
 function S.Find(item)
-  for i, e in ipairs(db().shop) do if e.item == item then return e, i end end
+  for i, e in ipairs(lists().shop) do if e.item == item then return e, i end end
 end
 function S.Done(e) return (e.got or 0) >= (e.want or 1) end
 function S.Open()                                   -- how many still to buy
   local n = 0
-  for _, e in ipairs(db().shop) do if not S.Done(e) then n = n + 1 end end
+  for _, e in ipairs(lists().shop) do if not S.Done(e) then n = n + 1 end end
   return n
 end
 function S.Add(item, want, quiet)
@@ -68,7 +86,7 @@ function S.Add(item, want, quiet)
     e.want = (e.want or 1) + (want or 1)
   else
     e = { item = item, want = want or 1, got = 0, added = time and time() or 0 }
-    table.insert(db().shop, e)
+    table.insert(lists().shop, e)
   end
   if not quiet then I:Print(("On your shopping list: %s x%d."):format(I.Catalog.ItemName(item), e.want)) end
   changed()
@@ -76,7 +94,7 @@ function S.Add(item, want, quiet)
 end
 function S.Remove(item)
   local _, i = S.Find(item)
-  if i then table.remove(db().shop, i); changed() end
+  if i then table.remove(lists().shop, i); changed() end
 end
 function S.SetWant(item, n)
   local e = S.Find(item)
@@ -102,13 +120,13 @@ function S.Tick(item)
 end
 function S.ClearBought()
   local keep = {}
-  for _, e in ipairs(db().shop) do if not S.Done(e) then keep[#keep + 1] = e end end
-  db().shop = keep
+  for _, e in ipairs(lists().shop) do if not S.Done(e) then keep[#keep + 1] = e end end
+  lists().shop = keep
   changed()
 end
 -- the next thing still to buy (after `after`, wrapping)
 function S.Next(after)
-  local list = db().shop
+  local list = lists().shop
   local start = 1
   if after then for i, e in ipairs(list) do if e.item == after then start = i + 1 end end end
   for k = 0, #list - 1 do
