@@ -723,8 +723,11 @@ local function findFlight(here)
   return sortCands(out, here)
 end
 local function findMail(here)
+  -- (some map gave no world position when the list was made: made again, 10 s later at the earliest)
+  if C.mail and C.mailMiss and (GetTime and GetTime() or 0) - C.mailMiss > 10 then C.mail = nil end
   if not C.mail then
     C.mail = {}
+    local miss0 = D.mapMiss
     -- whose town a mailbox is in: the nearest innkeeper / banker / stable master of a known side
     local anchors = {}
     for _, k in ipairs({ "inn", "bank", "stable" }) do
@@ -732,20 +735,56 @@ local function findMail(here)
         for _, p in ipairs(D:Points("c" .. id)) do anchors[#anchors + 1] = p end
       end
     end
-    for _, mb in pairs((D.db.spf or {}).Mailboxes or {}) do
-      local p = { i = mb.map, x = mb.x, y = mb.y }
+    local all = {}                       -- every one placed so far, the other side's too: { i, x, y, obj }
+    local function same(p) for _, q in ipairs(all) do if q.i == p.i and D.Dist(q, p) < 15 and not (q.z and p.z and math.abs(q.z - p.z) > 8) then return q end end end
+    local function add(p, obj, ms)
+      all[#all + 1] = p
+      p.mail = { pt = p, obj = obj }
       -- ForeverDB mside: "a" / "h" = that side's, "" = neutral (Booty Bay, Gadgetzan ...): anyone's
-      local ms = D.db.mside and D.db.mside[mb.id]
       -- (older database: your side's ground = yours; contested ground = one next to your side's people)
       local side = ms == nil and sideOf(p)
       if ms ~= nil then
-        if ms == "" or ms == I.player.faction:lower() then C.mail[#C.mail + 1] = { pt = p, obj = mb.id } end
-      elseif side == "mine" then C.mail[#C.mail + 1] = { pt = p, obj = mb.id }
+        if ms == "" or ms == I.player.faction:lower() then C.mail[#C.mail + 1] = p.mail end
+      elseif side == "mine" then C.mail[#C.mail + 1] = p.mail
       elseif side == nil then
         local _, d = D.Nearest(p, anchors)
-        if d < 300 then C.mail[#C.mail + 1] = { pt = p, obj = mb.id } end
+        if d < 300 then C.mail[#C.mail + 1] = p.mail end
       end
     end
+    for _, mb in pairs((D.db.spf or {}).Mailboxes or {}) do
+      add({ i = mb.map, x = mb.x, y = mb.y, z = type(mb.z) == "number" and mb.z or nil }, mb.id, D.db.mside and D.db.mside[mb.id])
+    end
+    -- (user 2026-12-25, Undercity: "Why am I not being directed to the mailbox right infront of me lol") That list has 59, one of the
+    -- Undercity's seven. The others are objects called Mailbox, most of them seen by players
+    local ids = {}
+    for id, name in pairs(D.db.obj or {}) do
+      if type(name) == "table" then name = name[1] end
+      if name == "Mailbox" then ids[#ids + 1] = id end
+    end
+    -- (WoW Forever's own, the highest numbers, first)
+    table.sort(ids, function(a, b) return a > b end)
+    local Mh = type(_G.EverArrow) == "table" and _G.EverArrow.Mesh or nil
+    for _, id in ipairs(ids) do
+      for _, p in ipairs(D:MailSpots("o" .. id)) do
+        -- (a height kept by a player on the bare ground under a city: everybody round it stands higher - Orgrimmar's west gate, 12 where the street is at 47,
+        -- and "you're there" never came. Better none)
+        if p.z and Mh and Mh.SpawnHeights then
+          local okH, hs = pcall(Mh.SpawnHeights, p.i, math.floor(p.x), math.floor(p.y), 30)
+          if not (okH and type(hs) == "table") then hs = {} end
+          local near = #hs == 0
+          for _, h in ipairs(hs) do if h - p.z <= 8 then near = true break end end
+          if not near then p.z = nil end
+        end
+        local q = same(p)
+        if not q then add(p, id)
+        -- (that list numbers them its own way: the object's number lets EverArrow light it up)
+        elseif not q.real then q.mail.obj = id end
+        local one = q or p
+        one.real = true
+      end
+    end
+    for _, p in ipairs(all) do p.mail, p.real = nil, nil end
+    C.mailMiss = D.mapMiss > miss0 and (GetTime and GetTime() or 0) or nil
   end
   local out = {}
   for _, m in ipairs(C.mail) do

@@ -136,10 +136,13 @@ end
 -- every known spot of an npc ("c123") / object ("o123"): world coords first, else Forever map spots
 local MAX_POINTS = 40
 local pointCache = {}
+local missed = {}                    -- [key] = how often a map gave no world position (the game not ready yet?): asked again, three times at most
+D.mapMiss = 0
 function D:Points(key)
   local c = pointCache[key]
   if c then return c end
   c = {}
+  local miss
   local w = D:World()
   local spw = DB.spw and DB.spw[key]
   if spw then
@@ -166,12 +169,35 @@ function D:Points(key)
         if #c >= MAX_POINTS then break end
         local mx, my = pts[j] / 1000, pts[j + 1] / 1000
         local inst, x, y = D:WorldPos(map, mx, my)
-        if inst then c[#c + 1] = { i = inst, x = x, y = y, m = map, mx = mx, my = my } end
+        if inst then c[#c + 1] = { i = inst, x = x, y = y, m = map, mx = mx, my = my } else miss = true end
       end
     end
   end
+  if miss and (missed[key] or 0) < 3 then missed[key] = (missed[key] or 0) + 1; D.mapMiss = D.mapMiss + 1; return c end
   pointCache[key] = c
   return c
+end
+-- where a mailbox is: { { i, x, y, z = height when known }, ... }. Players' spots are where they stood when they saw it, a few yards round it, on
+-- the zone's map and sometimes on the whole continent's (40 yards a step there): one spot for all that lie together. Best is where somebody
+-- stood to open it (ihz), with the height.
+local CONTINENT = { [1414] = true, [1415] = true }
+function D:MailSpots(key)
+  local w, raw, out = D:World(), {}, {}
+  for _, h in ipairs(DB.ihz and DB.ihz[key] or {}) do
+    if w[h[1]] and h[2] and h[3] then raw[#raw + 1] = { i = h[1], x = h[2], y = h[3], z = h[4], n = h[5] or 1 } end
+  end
+  table.sort(raw, function(a, b) return a.n > b.n end)
+  if #raw == 0 then
+    local zone = false
+    for map in pairs(DB.spm and DB.spm[key] or {}) do if not CONTINENT[map] then zone = true end end
+    for _, p in ipairs(D:Points(key)) do if not (zone and p.m and CONTINENT[p.m]) then raw[#raw + 1] = p end end
+  end
+  for _, p in ipairs(raw) do
+    local new = true
+    for _, q in ipairs(out) do if q.i == p.i and D.Dist(p, q) < 40 then new = false break end end
+    if new then out[#out + 1] = { i = p.i, x = p.x, y = p.y, z = p.z } end
+  end
+  return out
 end
 -- who sells what: { [item] = { npc, ... } } (R-3, 2026-12-25). ForeverDB's `vend` stopped at 30 sellers an item, the lowest numbers first
 -- (Coarse Thread: nobody in Orgrimmar, so the "nearest" one stood on another continent). The prices seen at each vendor (vp), what he has few
