@@ -32,6 +32,7 @@ C.ICONS = {
   forge = ICON .. "Spell_Fire_FlameBlades",
   bank = ICON .. "INV_Misc_Bag_07",
   gbank = ICON .. "INV_Shirt_GuildTabard_01",
+  weapon = ICON .. "INV_Sword_04",
   search = ICON .. "INV_Misc_Spyglass_03",
 }
 
@@ -854,6 +855,148 @@ local function findVault(here)
   return sortCands(out, here)
 end
 
+-- ------------------------------------------------------------------ weapon masters
+-- (user 2026-12-25: "WHen I search sword training it should point me to the nearest trainer to learn that and likewise for any other
+-- weapon training") - each teaches only some weapons: ForeverDB's lists (trainer / trn), and what you saw in their windows
+-- what a row stands for: { its name, the skills behind it, more words for the search, icon }
+local WEAPONS = {
+  { "sword", "Sword", { "One-Handed Swords", "Two-Handed Swords" }, "swords 1h 2h one-handed two-handed blade", "INV_Sword_04" },
+  { "axe", "Axe", { "One-Handed Axes", "Two-Handed Axes" }, "axes 1h 2h one-handed two-handed", "INV_Axe_01" },
+  { "mace", "Mace", { "One-Handed Maces", "Two-Handed Maces" }, "maces 1h 2h one-handed two-handed hammer hammers", "INV_Mace_01" },
+  { "sword1", "One-Handed Sword", { "One-Handed Swords" }, "swords 1h onehanded one hand", "INV_Sword_04" },
+  { "sword2", "Two-Handed Sword", { "Two-Handed Swords" }, "swords 2h twohanded two hand greatsword", "INV_Sword_04" },
+  { "axe1", "One-Handed Axe", { "One-Handed Axes" }, "axes 1h onehanded one hand", "INV_Axe_01" },
+  { "axe2", "Two-Handed Axe", { "Two-Handed Axes" }, "axes 2h twohanded two hand", "INV_Axe_01" },
+  { "mace1", "One-Handed Mace", { "One-Handed Maces" }, "maces 1h onehanded one hand hammer", "INV_Mace_01" },
+  { "mace2", "Two-Handed Mace", { "Two-Handed Maces" }, "maces 2h twohanded two hand hammer", "INV_Mace_01" },
+  { "dagger", "Dagger", { "Daggers" }, "daggers knife knives", "INV_Weapon_ShortBlade_05" },
+  { "staff", "Staff", { "Staves" }, "staves staffs stave", "INV_Staff_08" },
+  { "polearm", "Polearm", { "Polearms" }, "polearms spear spears halberd", "INV_Spear_06" },
+  { "fist", "Fist weapon", { "Fist Weapons" }, "fists weapons fist claw claws unarmed", "INV_Gauntlets_04" },
+  { "bow", "Bow", { "Bows" }, "bows archery", "INV_Weapon_Bow_07" },
+  { "crossbow", "Crossbow", { "Crossbows" }, "crossbows xbow", "INV_Weapon_Crossbow_01" },
+  { "gun", "Gun", { "Guns" }, "guns rifle rifles", "INV_Weapon_Rifle_01" },
+  { "thrown", "Thrown weapon", { "Thrown" }, "throwing weapons throw knives", "INV_ThrowingKnife_02" },
+}
+local SKILLNAME = {}
+for _, w in ipairs(WEAPONS) do for _, s in ipairs(w[3]) do SKILLNAME[s] = true end end
+-- who can learn what (classic's rules: a word of warning only, WoW Forever may let you)
+local function set(t) local o = {} for w in t:gmatch("[^,]+") do o[w] = true end return o end
+local CAN = {
+  PALADIN = set("One-Handed Swords,Two-Handed Swords,One-Handed Axes,Two-Handed Axes,One-Handed Maces,Two-Handed Maces,Polearms"),
+  HUNTER = set("One-Handed Swords,Two-Handed Swords,One-Handed Axes,Two-Handed Axes,Daggers,Staves,Polearms,Fist Weapons,Bows,Crossbows,Guns,Thrown"),
+  ROGUE = set("One-Handed Swords,One-Handed Maces,Daggers,Fist Weapons,Bows,Crossbows,Guns,Thrown"),
+  PRIEST = set("One-Handed Maces,Daggers,Staves"),
+  SHAMAN = set("One-Handed Axes,Two-Handed Axes,One-Handed Maces,Two-Handed Maces,Daggers,Staves,Fist Weapons"),
+  MAGE = set("One-Handed Swords,Daggers,Staves"),
+  WARLOCK = set("One-Handed Swords,Daggers,Staves"),
+  DRUID = set("One-Handed Maces,Two-Handed Maces,Daggers,Staves,Fist Weapons"),
+}
+local spellOf                    -- [skill's name] = the spell you have once you know it
+local function knows(skill)
+  if not spellOf then
+    spellOf = {}
+    for _, t in pairs(D.db.tspell or {}) do if type(t) == "table" and SKILLNAME[t.n] and t.learn then spellOf[t.n] = t.learn end end
+  end
+  local sp = spellOf[skill]
+  if not sp then return false end
+  for _, f in ipairs({ IsPlayerSpell or false, IsSpellKnown or false }) do
+    if f then
+      local ok, v = pcall(f, sp)
+      if ok and not I.Secret(v) and v then return true end
+    end
+  end
+  return false
+end
+-- what a weapon master teaches: { [skill] = { copper, level } }, or nil when nobody has seen his list
+local function weaponsOf(id)
+  local out = {}
+  local t = D.db.trainer and D.db.trainer[id]
+  for sp, e in pairs(type(t) == "table" and t.s or {}) do
+    local n = D.db.tspell and D.db.tspell[sp] and D.db.tspell[sp].n
+    if SKILLNAME[n] then out[n] = { e[1], e[4] } end
+  end
+  for n, e in pairs(D.db.trn and D.db.trn[id] or {}) do
+    if SKILLNAME[n] then out[n] = { type(e) == "table" and e[1] or nil, out[n] and out[n][2] or (type(e) == "table" and e[4]) or 0 } end
+  end
+  for n, e in pairs(I.db.weapons and I.db.weapons[id] or {}) do
+    if SKILLNAME[n] then out[n] = { e[1], e[2] or out[n] and out[n][2] } end
+  end
+  return next(out) and out or nil
+end
+C.WeaponsOf = weaponsOf
+local function weaponMasters()
+  local ids = {}
+  for _, title in ipairs({ "weapon master", "weapons trainer" }) do
+    for _, id in ipairs(subs[title] and subs[title].ids or {}) do ids[#ids + 1] = id end
+  end
+  return ids
+end
+local SHORT = { ["One-Handed Swords"] = "one-handed", ["One-Handed Axes"] = "one-handed", ["One-Handed Maces"] = "one-handed",
+  ["Two-Handed Swords"] = "two-handed", ["Two-Handed Axes"] = "two-handed", ["Two-Handed Maces"] = "two-handed" }
+-- skills: the ones asked for (nil = any weapon)
+local function findWeapon(skills)
+  return function(here)
+    local can = CAN[I.player.class or ""]
+    -- (what you could still learn of it; nothing left = all of it)
+    local open = {}
+    for _, s in ipairs(skills or {}) do if (not can or can[s]) and not knows(s) then open[s] = true end end
+    local found = sortCands(npcCands(weaponMasters(), here, function(c, _, id)
+      local has = weaponsOf(id)
+      if not has then
+        c.sure, c.unknown = false, true
+        c.tags[#c.tags + 1] = skills and "may teach it" or "weapons not known"
+        return
+      end
+      local order = {}
+      for _, w in ipairs(WEAPONS) do if #w[3] == 1 and has[w[3][1]] then order[#order + 1] = w[3][1] end end
+      local mine, new, words = 0, false, {}
+      for _, s in ipairs(skills or order) do
+        local e = has[s]
+        if e then
+          mine = mine + 1
+          new = new or open[s]
+          words[#words + 1] = skills and SHORT[s] or s
+          if skills and (e[2] or 0) > (I.player.level or 1) then c.tags[#c.tags + 1] = "from level " .. e[2] end
+          c.lines[#c.lines + 1] = s .. (e[1] and e[1] > 0 and (": " .. I.Money(e[1])) or "") .. ((e[2] or 0) > 1 and (", from level " .. e[2]) or "")
+            .. (knows(s) and " - you know it" or "")
+        end
+      end
+      if mine == 0 then return false end
+      if skills then
+        if #skills > 1 then c.tags[#c.tags + 1] = #words > 1 and "one- and two-handed" or words[1] .. " only" end
+        -- (nothing new for you there, but at another one: after those)
+        if next(open) and not new then c.known = true end
+        local rest = {}
+        for _, s in ipairs(order) do
+          local asked = false
+          for _, k in ipairs(skills) do if k == s then asked = true end end
+          if not asked then rest[#rest + 1] = s end
+        end
+        if #rest > 0 then c.lines[#c.lines + 1] = "Also: " .. table.concat(rest, ", ") end
+      else
+        c.tags[#c.tags + 1] = mine .. " weapons"
+      end
+    end), here)
+    -- first those who surely have something new for you, then those with nothing new, last those whose list nobody has seen
+    local out = {}
+    for k = 1, 3 do
+      for _, c in ipairs(found) do if (c.unknown and 3 or c.known and 2 or 1) == k then out[#out + 1] = c end end
+    end
+    return out
+  end
+end
+local function weaponLines(skills)
+  local can, known, no = CAN[I.player.class or ""], {}, 0
+  for _, s in ipairs(skills) do
+    if knows(s) then known[#known + 1] = s elseif can and not can[s] then no = no + 1 end
+  end
+  local lines = {}
+  if #known > 0 then lines[#lines + 1] = "You know already: " .. table.concat(known, ", ") .. "." end
+  if no == #skills then lines[#lines + 1] = "In classic a " .. (I.player.className or "character"):lower() .. " can't learn this, so he may have nothing for you." end
+  return lines
+end
+
 -- who stands near a point: how many NPCs that are only the Alliance's, only the Horde's, and both sides'
 -- (ForeverDB nfac + spawns, indexed once in 200-yard squares)
 local grid
@@ -1361,10 +1504,19 @@ function C:Queries()
       end
     end
   end
-  -- every other title in the game: "Reagent Vendor", "Weapon Master", "Guild Master" ...
+  -- weapon training: any, and by weapon
+  if #weaponMasters() > 0 then
+    list[#list + 1] = q("sub:weapon master", "Weapon training", C.ICONS.weapon, findWeapon(), { weapon = "all", kw = "weapon master masters weapons trainer trainers skill skills learn lesson lessons" })
+    for _, w in ipairs(WEAPONS) do
+      list[#list + 1] = q("weapon:" .. w[1], w[2] .. " training", ICON .. w[5], findWeapon(w[3]),
+        { weapon = w[1]:find("[12]$") and "hand" or "all", kw = w[4] .. " weapon weapons trainer trainers train master learn teach skill skills lesson lessons", info = function() return weaponLines(w[3]) end })
+    end
+  end
+  -- every other title in the game: "Reagent Vendor", "Guild Master" ...
   for low, g in pairs(subs) do
     if low ~= "innkeeper" and low ~= "stable master" and low ~= "banker" and low ~= "auctioneer"
-      and low ~= cls:lower() .. " trainer" and low ~= "reagent vendor" and low ~= "reagents vendor" then
+      and low ~= cls:lower() .. " trainer" and low ~= "reagent vendor" and low ~= "reagents vendor"
+      and low ~= "weapon master" and low ~= "weapons trainer" then
       -- (only the ones standing somewhere ForeverDB knows)
       local ids = {}
       for _, id in ipairs(g.ids) do
@@ -1381,6 +1533,8 @@ function C:Queries()
   C.queries = list
   C.byId = {}
   for _, e in ipairs(list) do e.low = e.label:lower(); C.byId[e.id] = e end
+  -- (a favourite saved from the old "Weapons Trainer" row)
+  C.byId["sub:weapons trainer"] = C.byId["sub:weapons trainer"] or C.byId["sub:weapon master"]
   -- (these titles are the "Reagent vendor" row now: favourites saved under the old names become it, once)
   local favs, has = I.db and I.db.favs or {}, false
   for i = 1, #favs do
@@ -1640,6 +1794,8 @@ function C.CanAuction(id)
   return not (bond == 1 or bond == 4)
 end
 
+local SMALL = {}
+for w in ("a an the to for of in at my me i is are how where who can do use using with near nearest closest find get need want some"):gmatch("%S+") do SMALL[w] = true end
 function C:Search(text, limit)
   local whole = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   local words = {}
@@ -1673,8 +1829,11 @@ function C:Search(text, limit)
     end
   end
   local hits = {}
+  -- ("swords": both kinds in one row first; "2h sword": that kind first)
+  local hand = whole:find("hand", 1, true) or whole:find("%f[%w][12]h") or whole:find("%f[%w]one%f[%W]") or whole:find("%f[%w]two%f[%W]")
   for _, e in ipairs(C:Queries()) do
     local s = score(e.low .. " " .. (e.kw or ""), words, whole)
+    if s and e.weapon and (e.weapon == "hand") == (hand ~= nil) then s = s + 0.6 end
     if s then hits[#hits + 1] = { e, s + (e.quick and not e.plain and 6 or 0) + (e.rank and 3 or 0) + (e.prof and 1 or 0) + 2 } end
   end
   if #whole >= 3 then
@@ -1715,6 +1874,12 @@ function C:Search(text, limit)
     if e then out[#out + 1] = e end
   end
   for k = #out, limit + 1, -1 do out[k] = nil end
+  -- ("learn to use swords", "where is a mailbox": nothing found word for word - once more without the small words)
+  if #out == 0 and #words > 1 then
+    local rest = {}
+    for _, w in ipairs(words) do if not SMALL[w] then rest[#rest + 1] = w end end
+    if #rest > 0 and #rest < #words then return C:Search(table.concat(rest, " "), limit) end
+  end
   return out
 end
 
@@ -1781,6 +1946,22 @@ local function trainer()
   local key = I.UnitKey("npc") or I.UnitKey("target")
   local id = key and key:sub(1, 1) == "c" and tonumber(key:sub(2))
   if not id or not D:Ready() or not (GetNumTrainerServices and GetTrainerServiceInfo) then return end
+  -- (a weapon master: the weapons he teaches, what they cost)
+  local title = D:NPC(id)
+  title = title and type(title[2]) == "string" and title[2]:lower()
+  if title == "weapon master" or title == "weapons trainer" then
+    for i = 1, GetNumTrainerServices() do
+      local ok, name = pcall(GetTrainerServiceInfo, i)
+      if ok and type(name) == "string" and not I.Secret(name) and SKILLNAME[name] then
+        local okC, cost = pcall(GetTrainerServiceCost, i)
+        local okL, lv = pcall(GetTrainerServiceLevelReq or function() end, i)
+        I.db.weapons = I.db.weapons or {}
+        I.db.weapons[id] = I.db.weapons[id] or {}
+        I.db.weapons[id][name] = { okC and type(cost) == "number" and not I.Secret(cost) and cost or nil, okL and type(lv) == "number" and not I.Secret(lv) and lv or nil }
+      end
+    end
+    return
+  end
   local line = D.db.spf and D.db.spf.ProfessionTrainers and D.db.spf.ProfessionTrainers[id]
   if not line then return end
   local top = 0
