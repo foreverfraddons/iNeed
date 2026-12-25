@@ -30,6 +30,7 @@ Offer.lua
 Upgrades.lua
 Routes.lua
 Run.lua
+RouteMap.lua
 FarmList.lua
 Crafting.lua
 Layout.lua
