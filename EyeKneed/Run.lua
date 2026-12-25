@@ -794,6 +794,22 @@ function U.Remapped(route, old, at)
   if r.phase == "run" and not r.spots and aimStop then aimStop() end
 end
 function U.Current() return run end
+-- what the running route has to say on the button / search bar: its name, its number ("12 / 20"), how much is done (0-1), where it leads
+function U.Brief()
+  local r = run
+  if not r then return end
+  local name = itemName(r.goalItem or r.route.item)
+  if r.goals and #r.goals > 1 then name = name .. " + " .. (#r.goals - 1) .. " more" end
+  if r.phase == "travel" then return name .. " route", nil, nil, r.to or R.Pt(r.route, (R.Entry(r.route, D:PlayerPos()))) end
+  local at, of
+  if not r.spots and #r.route.stops > 0 then at, of = U.StopNo(r.route, r.idx) end
+  if r.goal then
+    local got = goalGot(r)
+    return name .. (at and (", stop %d of %d"):format(at, of) or ""), ("%d / %d"):format(got, r.goal), math.min(1, got / r.goal)
+  end
+  if at then return name .. ", lap " .. (r.lap + 1), ("%d / %d"):format(at, of), (at - 1) / math.max(1, of) end
+  return name, tostring(math.max(r.items[r.route.item] or 0, 0)), 1
+end
 
 -- ------------------------------------------------------------------ loot
 local snap, windowSeen, lootOpen, lastLoot, lastMoney = {}, false, false, -10, nil

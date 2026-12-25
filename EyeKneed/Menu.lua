@@ -884,7 +884,9 @@ function M.HangOnBar(f, b)
   local left, right, top, bottom = b:GetLeft() * s, b:GetRight() * s, b:GetTop() * s, b:GetBottom() * s
   local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
   local h, w, gap = (8 + 22 + ROWS * ROW_H + 30) * k, W * k, 6 * k
-  local above, below = sh - top - gap, bottom - gap
+  -- (past the route's tab, on the side it hangs on)
+  local tabUp, tabDown = M.TabRoom("above"), M.TabRoom("below")
+  local above, below = sh - top - gap - tabUp, bottom - gap - tabDown
   local up = (top + bottom) / 2 < sh * 0.45
   local onRight = (left + right) / 2 > sw * 0.6
   if (up and above or below) < h then
@@ -899,12 +901,15 @@ function M.HangOnBar(f, b)
     end
   end
   local side = onRight and "RIGHT" or "LEFT"
-  f:SetPoint((up and "BOTTOM" or "TOP") .. side, b, (up and "TOP" or "BOTTOM") .. side, 0, up and 6 or -6)
+  f:SetPoint((up and "BOTTOM" or "TOP") .. side, b, (up and "TOP" or "BOTTOM") .. side, 0, up and 6 + tabUp / k or -6 - tabDown / k)
 end
+local listHome                  -- the data bar block an open list hangs on
 local function anchorMenu()
   menu:ClearAllPoints()
   -- (its own spot when you gave it one in the layout mode; else it hangs on the button)
-  local home = M.from or anchor()
+  listHome = M.from or listHome
+  if listHome and not listHome:IsShown() then listHome = nil end
+  local home = listHome or anchor()
   if listSpot() then
     T.Place(menu, listSpot(), "CENTER", 0, 80)
   elseif home and home == bar and bar:IsShown() and bar:GetCenter() then
@@ -918,8 +923,10 @@ local function anchorMenu()
     local s = btn:GetEffectiveScale() / UIParent:GetEffectiveScale()
     local up = (cy * s) < sh * 0.45
     local left = (cx * s) > sw * 0.6
+    -- (past the route's tab, when that's above or below the button)
+    local room = home == anchor() and M.TabRoom(up and "above" or "below") / (menu:GetEffectiveScale() / UIParent:GetEffectiveScale()) or 0
     menu:SetPoint((up and "BOTTOM" or "TOP") .. (left and "RIGHT" or "LEFT"), btn,
-      (up and "TOP" or "BOTTOM") .. (left and "RIGHT" or "LEFT"), 0, up and 6 or -6)
+      (up and "TOP" or "BOTTOM") .. (left and "RIGHT" or "LEFT"), 0, up and 6 + room or -6 - room)
   else
     menu:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
   end
@@ -1236,6 +1243,8 @@ local function buildSettings()
   local form = newForm(f, 290)
   form.head("On your screen")
   form.dropdown("Show EyeKneed as", { { id = false, label = "Button" }, { id = true, label = "Search bar" } }, barOn, function(id) M:SetBar(id) end)
+  form.dropdown("Active route", { { id = "both", label = "Tab and ring" }, { id = "tab", label = "Tab" }, { id = "ring", label = "Ring" }, { id = "off", label = "Off" } },
+    function() return look().route or "both" end, function(id) look().route = id; M.RouteLook() end)
   form.y = form.y - 4
   form.head("Look and layout")
   form.note("Click a box in the layout to change that thing: theme and borders on the list, the button's size and so on.", 3)
@@ -1301,6 +1310,7 @@ openList = function(text, how)
   if opts then opts:Hide() end
   candCache = {}
   view.mode, view.query, view.offset = how.favs and "favs" or "root", nil, 0
+  listHome = nil
   view.keyMode, view.sel = nil, nil
   anchorMenu()
   menu:Show()
@@ -1417,19 +1427,22 @@ local function dress(b, size)
   b.hl:SetSize(size * 1.52, size * 1.52)
   b.hl:SetBlendMode("ADD")
   b.hl:SetVertexColor(T.c.gold[1], T.c.gold[2], T.c.gold[3], 0.6)
-  b:SetScript("OnClick", function(_, mouse)
+  b:SetScript("OnClick", function(s, mouse)
     if mouse == "RightButton" then
       if opts and opts:IsShown() then opts:Hide() else showOpts() end
+    elseif s.stops then
+      M:StopRoute()               -- (only the ring, no tab: the icon is the stop button)
     else
       M:Toggle()
     end
   end)
   b:SetScript("OnEnter", function(s)
+    if s.stopFace and s.stops then s.stopFace:Show() end
     GameTooltip:SetOwner(s, "ANCHOR_TOP")
     GameTooltip:AddLine("EyeKneed", T.c.teal[1], T.c.teal[2], T.c.teal[3])
     local a = TK:Current()
     if a then GameTooltip:AddLine("Tracking: " .. (a.label or ""), T.c.gold[1], T.c.gold[2], T.c.gold[3], true) end
-    GameTooltip:AddLine("Left-click: what do you need?", 1, 1, 1)
+    GameTooltip:AddLine(s.stops and "Left-click: stop the route" or "Left-click: what do you need?", 1, 1, 1)
     local key = M.FindKey()
     if key then GameTooltip:AddLine(((GetBindingText and GetBindingText(key)) or key) .. ": type what you need", 1, 1, 1) end
     GameTooltip:AddLine("Right-click: options" .. (a and " / stop" or ""), 1, 1, 1)
@@ -1438,7 +1451,7 @@ local function dress(b, size)
     end
     GameTooltip:Show()
   end)
-  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  b:SetScript("OnLeave", function(s) if s.stopFace then s.stopFace:Hide() end GameTooltip:Hide() end)
   local t = 0
   b:SetScript("OnUpdate", function(s, el)
     if not TK:Current() then
@@ -1730,6 +1743,396 @@ function M:Bigger(d)
   M:BarResize(left, top, (right - left) * k, (top - bottom) * k)
   placeBar()
 end
+
+-- ------------------------------------------------------------------ the running route, on the button and the bar
+-- (user 2026-12-25: "Need a indicator on the addon in searchbar mode and button mode that shows when a route is active with a way to
+-- cancel it"; of the drafts "3 and 1, with 1 make sure it swaps from top and bottom depending on if it is either touching the edge of a
+-- screen or touching another ui element") - 3 = a ring round the icon that fills up, 1 = a tab with the name, the number and an X.
+-- look().route: both (default) / tab / ring / off. With only the ring the icon itself is the stop button.
+local TAB_H, TAB_BTN_H, TAB_GAP = 27, 40, 4
+local tab, tabSide, tabHost
+local far = {}                   -- { aim = what it was measured for, d = the farthest away you were from it }
+-- what runs: its name, its number, how much is done; nothing = nil
+local function routeNow()
+  local U, a = I.Run, TK:Current()
+  local r = U and U.Current and U.Current()
+  local name, info, part, to, id
+  if r then
+    name, info, part, to = U.Brief()
+    id = r
+  elseif a then
+    local z = a.pt and D:ZoneName(a.pt)
+    name, to, id = a.label or "", a.pt, a
+    if z and not name:find(z, 1, true) then name = name .. " in " .. z end
+  else
+    far.id = nil
+    return
+  end
+  if to then
+    local here = D:PlayerPos()
+    local d = here and here.i == to.i and D.Dist(here, to) or nil
+    if far.id ~= id then far.id, far.d = id, nil end
+    if d then
+      if not far.d or d > far.d then far.d = d end
+      info, part = I.Yards(d), far.d > 0 and 1 - d / far.d or 1
+    else
+      info, part = here and "far away" or "", 0
+    end
+  end
+  return name, info or "", math.max(0, math.min(1, part or 0)), r
+end
+M.RouteNow = routeNow
+-- the X (and the icon, when there's only the ring): a farming route asks first
+function M:StopRoute()
+  local U = I.Run
+  local r = U and U.Current and U.Current()
+  if not r then TK:Stop("you") return end
+  local function finish() if U.Current() == r then U.Finish("ended") end end
+  if not (I.Teach and I.Teach.Confirm) then finish() return end
+  local name, info = U.Brief()
+  I.Teach:Confirm("Stop the farming route?\n|cff" .. T.HEX.gold .. (name or "") .. "|r" .. (info and info ~= "" and ("  " .. info) or ""),
+    "Stop it", finish, nil, "Keep going")
+end
+
+-- ---- the ring: forty short lines round the icon, lit as far as you've come
+local SEG = 40
+local function ringOf(b)
+  if b.route then return b.route end
+  local small = b ~= btn
+  local radius, thick, inner = small and 15.5 or 29, small and 2.5 or 4, small and 21 or 40
+  local f = CreateFrame("Frame", nil, b)
+  b.route = f
+  f:SetAllPoints()
+  f:EnableMouse(false)
+  f.seg, f.inner = {}, inner
+  for i = 1, SEG do
+    local l = f:CreateLine(nil, "OVERLAY")
+    l:SetThickness(thick)
+    local a0, a1 = (i - 1) / SEG * 2 * math.pi, (i + 0.15) / SEG * 2 * math.pi
+    l:SetStartPoint("CENTER", f, math.sin(a0) * radius, math.cos(a0) * radius)
+    l:SetEndPoint("CENTER", f, math.sin(a1) * radius, math.cos(a1) * radius)
+    f.seg[i] = l
+  end
+  -- the stop face: the mouse on the icon, when there's no tab with an X
+  local s = CreateFrame("Frame", nil, f)
+  b.stopFace = s
+  s:SetSize(radius * 1.72, radius * 1.72)
+  s:SetPoint("CENTER")
+  s:EnableMouse(false)
+  T.RFill(s, { 0.66, 0.23, 0.19, 1 }, radius * 0.86)
+  local e = radius * 0.32
+  for _, p in ipairs({ { -e, -e, e, e }, { -e, e, e, -e } }) do
+    local l = s:CreateLine(nil, "OVERLAY")
+    l:SetThickness(small and 2.5 or 4)
+    l:SetColorTexture(1, 1, 1, 1)
+    l:SetStartPoint("CENTER", s, p[1], p[2])
+    l:SetEndPoint("CENTER", s, p[3], p[4])
+  end
+  s:Hide()
+  return f
+end
+local function setRing(b, part, stops)
+  local f = part and ringOf(b) or b.route
+  if not f then return end
+  if part then
+    local lit = math.floor(part * SEG + 0.5)
+    if f.lit ~= lit then
+      f.lit = lit
+      for i, l in ipairs(f.seg) do
+        if i <= lit then l:SetColorTexture(T.c.teal[1], T.c.teal[2], T.c.teal[3], 1) else l:SetColorTexture(0.05, 0.05, 0.06, 0.85) end
+      end
+    end
+  end
+  b.stops = part and stops or nil
+  -- (the mouse was on it already)
+  if b.stops and b.stopFace and not b.stopFace:IsShown() and b:IsMouseOver() then b.stopFace:Show() end
+  if not b.stops and b.stopFace then b.stopFace:Hide() end
+  if f:IsShown() ~= (part ~= nil) or not f.dressed then
+    f.dressed = true
+    f:SetShown(part ~= nil)
+    b.icon:ClearAllPoints()
+    if part then b.icon:SetPoint("CENTER"); b.icon:SetSize(f.inner, f.inner) else b.icon:SetAllPoints() end
+  end
+end
+
+-- ---- the tab
+-- its places, the first free one is taken; on the search bar under or over it, at the button beside it before that
+local PLACES = { bar = { "below", "above" }, button = { "right", "left", "below", "above" } }
+local function tabSize(b)
+  if b == bar then return (M.BarSize()) - 36, TAB_H end
+  return tab.w or 120, TAB_BTN_H
+end
+-- where it would lie, on the screen (UIParent units): left, bottom, right, top
+local function placeRect(b, side)
+  local s = b:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  local l, bo, r, t = b:GetLeft(), b:GetBottom(), b:GetRight(), b:GetTop()
+  if not (l and bo and r and t) then return end
+  local w, h = tabSize(b)
+  local out = b ~= bar and 8 or 0                    -- (the ring stands out round the button)
+  if b == bar then l = l + 36
+  elseif side == "right" then l, bo = r + out + TAB_GAP, (bo + t - h) / 2
+  elseif side == "left" then l, bo = l - out - TAB_GAP - w, (bo + t - h) / 2
+  else l = (l + r - w) / 2 end
+  if side == "below" then bo = bo - out - TAB_GAP - h elseif side == "above" then bo = t + out + TAB_GAP end
+  return l * s, bo * s, (l + w) * s, (bo + h) * s
+end
+-- what else is on the screen there. All frames of the game are looked through a little at a time (at most a third of a millisecond a
+-- frame), again every two seconds, never in a fight: only what is really drawn counts, and nothing hidden, anchored to a creature, bigger than
+-- a third of the screen, or a tooltip
+local scan = { hit = {}, free = {} }
+local clock = debugprofilestop or function() return 0 end
+local function startScan() if scan.dead then return end scan.on, scan.f, scan.now, scan.rects, scan.hurry = true, nil, {}, nil, true end
+local SKIP_STRATA = { TOOLTIP = true, FULLSCREEN = true, FULLSCREEN_DIALOG = true, WORLD = true }
+local PAINTS = { Minimap = true, PlayerModel = true, DressUpModel = true, ModelScene = true, Model = true }      -- (draw without a texture)
+local function yes(f, fn) if not f[fn] then return false end local v = f[fn](f); return I.Secret(v) or v and true or false end
+local function drawnRegion(x, r)
+    if yes(x, "IsAnchoringRestricted") or yes(x, "IsAnchoringSecret") then return false end
+    if x.IsShown and x:IsShown() and x:GetAlpha() > 0.05 and x:GetDrawLayer() ~= "HIGHLIGHT" then
+      local words = x:GetObjectType() == "FontString"
+      local text = words and x:GetText()
+      if not words and x.GetVertexColor then
+        local _, _, _, a = x:GetVertexColor()
+        if not I.Secret(a) and type(a) == "number" and a < 0.05 then return false end
+      end
+      if not words or I.Secret(text) or (text and text ~= "") then
+        local l, b, w, h = x:GetRect()
+        if l and w > 0.5 and h > 0.5 then
+          local s = x:GetEffectiveScale() / UIParent:GetEffectiveScale()
+          l, b, w, h = l * s, b * s, w * s, h * s
+          if l < r[3] and l + w > r[1] and b < r[4] and b + h > r[2] then return true end
+        end
+      end
+    end
+end
+-- (each on its own: one the game doesn't let us read hides nothing of the others)
+local function drawn(f, r)
+  if PAINTS[f:GetObjectType()] then return true end
+  for _, x in ipairs({ f:GetRegions() }) do
+    local ok, hit = pcall(drawnRegion, x, r)
+    if ok and hit then return true end
+  end
+end
+local function lookAt(f)
+  if yes(f, "IsForbidden") or not f:IsVisible() or SKIP_STRATA[f:GetFrameStrata()] then return end
+  if yes(f, "IsAnchoringRestricted") or yes(f, "IsAnchoringSecret") then return end
+  local p, n, clip = f, 0, nil
+  while p and n < 40 do
+    if p == tab or p == bar or p == btn or p == menu or p == opts or p == WorldFrame or yes(p, "IsForbidden") then return end
+    -- (scrolled out of a window's view: not there. What's cut off is cut off here too)
+    if p ~= f and (p:GetObjectType() == "ScrollFrame" or yes(p, "DoesClipChildren")) then clip = clip or {}; clip[#clip + 1] = p end
+    p, n = p:GetParent(), n + 1
+  end
+  if f.IsRectValid and not f:IsRectValid() then return end        -- (not laid out yet: left alone)
+  local l, b, w, h = f:GetRect()
+  if not l or I.Secret(l) or I.Secret(w) then return end
+  local s = f:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  l, b, w, h = l * s, b * s, w * s, h * s
+  if w * h > UIParent:GetWidth() * UIParent:GetHeight() / 3 or f:GetEffectiveAlpha() < 0.05 then return end
+  local cl, cb, cr, ct = l, b, l + w, b + h
+  for _, c in ipairs(clip or {}) do
+    if yes(c, "IsAnchoringRestricted") or yes(c, "IsAnchoringSecret") then return end
+    local x, y, cw, ch = c:GetRect()
+    if not x or I.Secret(x) then return end
+    local k = c:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    cl, cb, cr, ct = math.max(cl, x * k), math.max(cb, y * k), math.min(cr, (x + cw) * k), math.min(ct, (y + ch) * k)
+  end
+  if cr <= cl or ct <= cb then return end
+  l, b, w, h = cl, cb, cr - cl, ct - cb
+  for side, r in pairs(scan.rects) do
+    if clip then r = { math.max(r[1], cl), math.max(r[2], cb), math.min(r[3], cr), math.min(r[4], ct) } end
+    if not scan.now[side] and l < r[3] and l + w > r[1] and b < r[4] and b + h > r[2] and drawn(f, r) then scan.now[side] = true end
+  end
+end
+local chooseSide
+local function scanTick(b)
+  if not (scan.on and EnumerateFrames) then return end
+  if I.InCombat() then return end
+  if not scan.rects then
+    scan.rects = {}
+    for _, side in ipairs(PLACES[b == bar and "bar" or "button"]) do
+      local l, bo, r, t = placeRect(b, side)
+      if l then scan.rects[side] = { l - 1, bo - 1, r + 1, t + 1 } end
+    end
+  end
+  local t0, most = clock(), scan.hurry and 2 or 0.33
+  for i = 1, 4000 do
+    local okF, nextF = pcall(EnumerateFrames, scan.f)
+    if not okF then scan.on, scan.dead, scan.hit = nil, true, {} return end        -- (no more looking this session; the edges still count)
+    scan.f = nextF
+    if not scan.f then
+      -- once round. A place that was taken must be free twice in a row before the tab goes back there
+      for side in pairs(scan.rects) do
+        if scan.now[side] then scan.hit[side], scan.free[side] = true, 0
+        else
+          scan.free[side] = (scan.free[side] or 0) + 1
+          if scan.free[side] >= 2 or scan.hurry then scan.hit[side] = nil end
+        end
+      end
+      scan.on, scan.hurry, scan.wait = nil, nil, 2
+      chooseSide(b)
+      return
+    end
+    pcall(lookAt, scan.f)
+    if i % 10 == 0 and clock() - t0 > most then return end
+  end
+end
+local function offScreen(l, bo, r, t)
+  return l < 1 or bo < 1 or r > UIParent:GetWidth() - 1 or t > UIParent:GetHeight() - 1
+end
+local function putTab(b, side)
+  local w, h = tabSize(b)
+  tab:SetSize(w, h)
+  tab:ClearAllPoints()
+  local out = b ~= bar and 8 or 0
+  if side == "below" then tab:SetPoint(b == bar and "TOPRIGHT" or "TOP", b, b == bar and "BOTTOMRIGHT" or "BOTTOM", 0, -TAB_GAP - out)
+  elseif side == "above" then tab:SetPoint(b == bar and "BOTTOMRIGHT" or "BOTTOM", b, b == bar and "TOPRIGHT" or "TOP", 0, TAB_GAP + out)
+  elseif side == "right" then tab:SetPoint("LEFT", b, "RIGHT", TAB_GAP + out, 0)
+  else tab:SetPoint("RIGHT", b, "LEFT", -TAB_GAP - out, 0) end
+end
+chooseSide = function(b)
+  if not (tab and tab:IsShown()) then return end
+  local places = PLACES[b == bar and "bar" or "button"]
+  local pick, onScreen
+  for _, side in ipairs(places) do
+    local l, bo, r, t = placeRect(b, side)
+    if l and not offScreen(l, bo, r, t) then
+      onScreen = onScreen or side
+      if not scan.hit[side] then pick = side break end
+    end
+  end
+  -- (something everywhere: it stays where it is, as long as that's on the screen)
+  if not pick then
+    local l, bo, r, t = nil, nil, nil, nil
+    if tabSide then l, bo, r, t = placeRect(b, tabSide) end
+    pick = l and not offScreen(l, bo, r, t) and tabSide or onScreen or places[1]
+  end
+  if pick ~= tabSide or tab.of ~= b then
+    tabSide, tab.of = pick, b
+    putTab(b, pick)
+    if menu and menu:IsShown() and not listSpot() then anchorMenu() end
+  end
+end
+-- how much room the tab takes on that side (UIParent units): the list hangs past it
+function M.TabRoom(side)
+  if not (tab and tab:IsShown() and tabSide == side and tab.of) then return 0 end
+  local b = tab.of
+  return (select(2, tabSize(b)) + TAB_GAP + (b ~= bar and 8 or 0)) * b:GetEffectiveScale() / UIParent:GetEffectiveScale()
+end
+function M.TabSide() return tab and tab:IsShown() and tabSide or nil end
+local function buildTab()
+  tab = CreateFrame("Frame", "EyeKneedRouteTab", UIParent)
+  tab:Hide()
+  tab:EnableMouse(true)
+  T.RFill(tab, "bg", 8)
+  T.Border(tab, T.c.teal, 8)
+  tab.arrow = tab:CreateTexture(nil, "ARTWORK")
+  tab.arrow:SetTexture(I.MEDIA .. "arrow")
+  tab.arrow:SetSize(14, 14)
+  tab.arrow:SetVertexColor(T.rgba(T.c.teal))
+  tab.name = T.Text(tab, 11, T.c.text)
+  tab.name:SetWordWrap(false)
+  tab.info = T.Text(tab, 11, T.c.gold)
+  local x = CreateFrame("Button", nil, tab)
+  tab.x = x
+  x.bg = T.RFill(x, { 0.36, 0.15, 0.13, 1 }, 5)
+  for _, p in ipairs({ { -4, -4, 4, 4 }, { -4, 4, 4, -4 } }) do
+    local l = x:CreateLine(nil, "OVERLAY")
+    l:SetThickness(1.6)
+    l:SetColorTexture(1, 0.85, 0.82, 1)
+    l:SetStartPoint("CENTER", x, p[1], p[2])
+    l:SetEndPoint("CENTER", x, p[3], p[4])
+  end
+  x:SetScript("OnClick", function() GameTooltip:Hide(); M:StopRoute() end)
+  x:SetScript("OnEnter", function(s)
+    s.bg:SetVertexColor(0.66, 0.23, 0.19, 1)
+    GameTooltip:SetOwner(s, "ANCHOR_TOP")
+    GameTooltip:SetText("Stop the route", 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  x:SetScript("OnLeave", function(s) s.bg:SetVertexColor(0.36, 0.15, 0.13, 1); GameTooltip:Hide() end)
+  -- (a long name is cut short: all of it with the mouse on the tab)
+  tab:SetScript("OnEnter", function(s)
+    GameTooltip:SetOwner(s, "ANCHOR_TOP")
+    GameTooltip:AddLine(s.name:GetText() or "", T.c.gold[1], T.c.gold[2], T.c.gold[3], true)
+    GameTooltip:AddLine(s.info:GetText() or "", 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  tab:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+-- its insides: one line on the bar, two beside the button
+local function dressTab(b)
+  tab:SetParent(b)
+  tab:SetFrameStrata("HIGH")
+  for _, x in ipairs({ tab.arrow, tab.name, tab.info, tab.x }) do x:ClearAllPoints() end
+  if b == bar then
+    tab.arrow:Show()
+    tab.arrow:SetPoint("LEFT", 8, 0)
+    tab.x:SetSize(21, 21); tab.x:SetPoint("RIGHT", -3, 0)
+    tab.info:SetPoint("RIGHT", tab.x, "LEFT", -7, 0)
+    tab.name:SetPoint("LEFT", tab.arrow, "RIGHT", 6, 0)
+    tab.name:SetPoint("RIGHT", tab.info, "LEFT", -8, 0)
+  else
+    tab.arrow:Hide()
+    tab.x:SetSize(22, 32); tab.x:SetPoint("RIGHT", -4, 0)
+    tab.name:SetPoint("TOPLEFT", 9, -6)
+    tab.name:SetPoint("RIGHT", tab.x, "LEFT", -7, 0)
+    tab.info:SetPoint("TOPLEFT", tab.name, "BOTTOMLEFT", 0, -3)
+  end
+end
+local shownNow
+local function showRoute()
+  local b = anchor()
+  local mode = look().route or "both"
+  local busy = (I.Layout and I.Layout.Active and I.Layout:Active()) or (I.Ellesmere and I.Ellesmere.unlock)
+  local name, info, part, farm
+  if b and b:IsShown() and mode ~= "off" and not busy then name, info, part, farm = routeNow() end
+  -- the ring
+  local icon = b and (b == bar and bar.icon or b)
+  for _, x in ipairs({ btn or false, bar and bar.icon or false }) do
+    if x and (x ~= icon or not name or mode == "tab") then setRing(x, nil) end
+  end
+  if name and mode ~= "tab" then setRing(icon, part, mode == "ring") end
+  -- the tab
+  local want = name and mode ~= "ring"
+  if want then
+    if not tab then buildTab() end
+    if tabHost ~= b then tabHost, tabSide = b, nil; scan.hit = {}; dressTab(b) end
+    if tab.name:GetText() ~= name then tab.name:SetText(name) end
+    if tab.info:GetText() ~= info then tab.info:SetText(info) end
+    -- (beside the button: as wide as its words, in steps, so that it doesn't twitch while the yards run down)
+    local w = b ~= bar and math.max(96, math.min(220, math.ceil((math.max(tab.name.GetUnboundedStringWidth and tab.name:GetUnboundedStringWidth()
+      or tab.name:GetStringWidth(), tab.info:GetStringWidth()) + 46) / 12) * 12)) or nil
+    local bw = tabSize(b)
+    if tab.w ~= w or tab.bw ~= bw then tab.w, tab.bw = w, bw; tab.of = nil end
+    if not tab:IsShown() then tab:Show(); tab.of = nil; startScan() end
+    -- (moved or resized: looked at again at once)
+    local l, bo = placeRect(b, "below")
+    local at = l and math.floor(l) .. ":" .. math.floor(bo) or ""
+    if at ~= tab.at then tab.at = at; startScan() end
+    chooseSide(b)
+  elseif tab and tab:IsShown() then
+    tab:Hide()
+    if menu and menu:IsShown() and not listSpot() then anchorMenu() end
+  end
+end
+M.RouteLook = function() showRoute() end
+local pulse = CreateFrame("Frame")
+local acc = 0
+pulse:SetScript("OnUpdate", function(_, el)
+  if not I.ready then return end
+  if tab and tab:IsShown() and tab.of then
+    if scan.on then scanTick(tab.of)
+    elseif scan.wait then
+      scan.wait = scan.wait - el
+      if scan.wait <= 0 then scan.on, scan.f, scan.now, scan.rects, scan.wait = true, nil, {}, nil, nil end
+    end
+  end
+  acc = acc + el
+  if acc < 0.2 then return end
+  acc = 0
+  showRoute()
+end)
+for _, ev in ipairs({ "IN_AIM", "IN_STOPPED", "IN_RUN_DONE" }) do I:On(ev, function() I.After(0, function() showRoute() end) end) end
 
 -- ------------------------------------------------------------------ the key: Ctrl+F, and type
 -- (user 2026-12-25: "sets cursor into search bar so I can press Ctrl + F and start typing")
