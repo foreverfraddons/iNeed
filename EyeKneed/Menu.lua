@@ -2,7 +2,7 @@
 -- The button: left-click opens the list, right-click the options, drag moves it.
 -- Search bar mode (user 2026-12-25: "just the search bar with the icon shrunk down beside it"): the box and the
 -- star on their own bar, the small icon beside them; typing drops the finds out of the bar, the icon and the star
--- open the list as ever. Moved by its icon or any part of it, resized by the grip in its corner.
+-- open the list as ever. Up / Down pick a row, Enter goes there. Moved by its icon or any part of it, resized by the grip in its corner.
 -- The list: a search box on top, then the quick ones (repairs, food and water, innkeeper, flight
 -- master, stable master, your class trainer) - or what the search finds. Every row shows the nearest
 -- one and has two buttons: "Waypoint" (straight there) and "Guide me" (flights, boats, hearthstone) - EverArrow leads.
@@ -73,6 +73,7 @@ local function who(c) return c.name end
 
 local function rebuild()
   local list = {}
+  local text = menu and menu.search:GetText() or ""
   view.quick = false
   if view.mode == "cands" and view.query then
     for _, c in ipairs(cands(view.query)) do
@@ -82,13 +83,23 @@ local function rebuild()
     for _, qr in ipairs(I.Shop.FavQueries()) do list[#list + 1] = { title = qr.label, icon = qr.icon, query = qr } end
   else
     local qs
-    local text = menu and menu.search:GetText() or ""
     view.quick = text:gsub("%s", "") == ""      -- (the quick list: its rows can be dragged into your own order)
     if not view.quick then qs = C:Search(text, 30) else qs = C:Quick() end
     for _, qr in ipairs(qs) do list[#list + 1] = { title = qr.label, icon = qr.icon, query = qr } end
   end
+  local was = view.sel and view.list[view.sel]
   view.list = list
   view.offset = math.max(0, math.min(view.offset, math.max(0, #list - ROWS)))
+  -- the row picked with the arrow keys (what Enter takes): another list starts at its first find, the quick list,
+  -- the favourites and the other choices with none
+  local same = view.keyMode == view.mode and view.keyQuery == view.query and view.keyText == text
+  view.keyMode, view.keyQuery, view.keyText = view.mode, view.query, text
+  if not same then view.sel = view.mode == "root" and not view.quick and 1 or nil end
+  if same and was and was.query then
+    -- (rows came, went or moved: the pick stays with its row)
+    for i, e in ipairs(list) do if e.query and e.query.id == was.query.id then view.sel = i break end end
+  end
+  if view.sel then view.sel = #list > 0 and math.min(view.sel, #list) or nil end
 end
 
 -- is this row about buying something (Food & water, an item)? then an innkeeper is a vendor too
@@ -194,6 +205,7 @@ local function paint()
       r.guide.tip = b and b.guide.tip or r.guide.tipDefault
       r.way.ic:SetTexture(I.MEDIA .. (b and "route" or "pin"))
       r.guide.ic:SetTexture(I.MEDIA .. (b and "play" or "arrow"))
+      r.mark:SetShown(view.sel == view.offset + i)
       r:Show()
     else
       r:Hide()
@@ -237,6 +249,7 @@ local function paint()
     menu.stop:Hide()
     if #list == 0 and view.mode == "favs" then menu.foot:SetText("No favourites yet: right-click a row, Add to favourites.")
     elseif #list == 0 then menu.foot:SetText("Nothing found. Try fewer words.")
+    elseif view.sel and #list <= ROWS then menu.foot:SetText("Up / Down: pick one, Enter: go")
     elseif #list > ROWS then menu.foot:SetText(("%d-%d of %d  -  scroll for more"):format(view.offset + 1, view.offset + shown, #list))
     else menu.foot:SetText("Search: expert leatherworking, banker, mailbox, an item, a name") end
   end
@@ -313,6 +326,16 @@ local function makeRow(i)
   r:SetSize(W - 16, ROW_H - 4)
   r.bg = T.RFill(r, "bg2")
   T.Border(r, T.c.line)
+  -- picked with the arrow keys
+  r.mark = CreateFrame("Frame", nil, r)
+  r.mark:SetAllPoints()
+  r.mark:EnableMouse(false)
+  r.mark.fill = r.mark:CreateTexture(nil, "BACKGROUND")
+  r.mark.fill:SetPoint("TOPLEFT", 2, -2)
+  r.mark.fill:SetPoint("BOTTOMRIGHT", -2, 2)
+  r.mark.fill:SetColorTexture(1, 1, 1, 0.07)
+  T.Border(r.mark, T.c.accent)
+  r.mark:Hide()
   r.icon = r:CreateTexture(nil, "ARTWORK")
   r.icon:SetSize(32, 32)
   r.icon:SetPoint("LEFT", 7, 0)
@@ -702,13 +725,44 @@ local function makeSearch(parent, name)
   box:SetScript("OnEditFocusLost", function(s) T.SetBorderColor(s, T.rgba(T.c.line)); s:HighlightText(0, 0) end)
   return box, star
 end
--- Enter: a waypoint to the first one found
-local function goFirst()
-  -- (typed fast: the list may still be the one from before the last letters)
-  if not blank(menu.search:GetText()) then rebuild(); paint() end
-  local e = view.list[1]
-  if e and e.cand == nil and e.query then e.cand = cands(e.query)[1] or false end
-  if e and e.cand then go(e, "waypoint") end
+-- typed fast: the list may still be the one from before the last letters
+local function catchUp()
+  local t = menu.search:GetText() or ""
+  if t == view.keyText then return end
+  view.mode, view.query, view.offset = "root", nil, 0
+  refresh()
+end
+-- Enter: a waypoint to the one picked with the arrow keys, else to the first one. true = gone
+local function goPicked()
+  catchUp()
+  local e = view.list[view.sel or 1]
+  if not e then return false end
+  if e.cand == nil and e.query then e.cand = cands(e.query)[1] or false end
+  if e.cand then go(e, "waypoint") return true end
+  if e.query and e.query.open then M:Close(); e.query.open() return true end      -- (a row with a window of its own)
+  return false
+end
+-- the arrow keys (user 2026-12-25: "Allow arrowkeys up and down to select options available and enter to lock it in")
+local function pick(d)
+  catchUp()
+  local n = #view.list
+  if n == 0 then return end
+  if not view.sel then
+    if d < 0 then return end
+    view.sel = view.offset + 1                -- (the first row on the screen)
+  else
+    view.sel = math.max(1, math.min(n, view.sel + d))
+  end
+  if view.sel <= view.offset then view.offset = view.sel - 1
+  elseif view.sel > view.offset + ROWS then view.offset = view.sel - ROWS end
+  GameTooltip:Hide()
+  paint()
+end
+local function arrows(box, fn)
+  if box.SetAltArrowKeyMode then box:SetAltArrowKeyMode(false) end        -- (the arrows without holding Alt)
+  box:SetScript("OnArrowPressed", function(_, key)
+    if key == "UP" then fn(-1) elseif key == "DOWN" then fn(1) end
+  end)
 end
 
 local function buildMenu()
@@ -745,7 +799,11 @@ local function buildMenu()
   box:SetScript("OnEscapePressed", function(s)
     if s:GetText() ~= "" then s:SetText("") else s:ClearFocus(); M:Close() end
   end)
-  box:SetScript("OnEnterPressed", function(s) s:ClearFocus(); goFirst() end)
+  -- (nothing typed or picked: only out of the box. Nothing to go to: the cursor stays, for the next try)
+  box:SetScript("OnEnterPressed", function(s)
+    if (blank(s:GetText()) and not view.sel) or goPicked() then s:ClearFocus() end
+  end)
+  arrows(box, pick)
   -- closed, however it came: the bar is empty again ("I need...")
   menu:SetScript("OnHide", function(s)
     if s:IsShown() then return end            -- (only the whole interface was hidden: Alt-Z)
@@ -1243,6 +1301,7 @@ openList = function(text, how)
   if opts then opts:Hide() end
   candCache = {}
   view.mode, view.query, view.offset = how.favs and "favs" or "root", nil, 0
+  view.keyMode, view.sel = nil, nil
   anchorMenu()
   menu:Show()
   if not how.typing then setText(menu.search, text or "") end
@@ -1526,11 +1585,25 @@ local function buildBar()
     view.mode, view.query, view.offset = "root", nil, 0
     I.Throttle("search", 0.15, refresh)
   end)
+  -- the list on the bar, for what stands in the box (a key can come before the box says that its text changed)
+  local function bring()
+    if onBar and M:IsOpen() then return true end
+    if bar.noData then return false end
+    if blank(box:GetText()) then openList("") else openList(nil, { typing = true }) end
+    bar.noData = not M:IsOpen() or nil
+    return M:IsOpen()
+  end
   -- Escape: out of the bar in one go
   box:SetScript("OnEscapePressed", function(s) setText(s, ""); s:ClearFocus(); if onBar then M:Close() end end)
   box:SetScript("OnEnterPressed", function(s)
-    s:ClearFocus()
-    if onBar and M:IsOpen() and not blank(s:GetText()) then goFirst() end
+    local open = onBar and M:IsOpen()
+    if blank(s:GetText()) and not (open and view.sel) then s:ClearFocus() return end
+    if not bring() or goPicked() then s:ClearFocus() end
+  end)
+  arrows(box, function(d)
+    -- (no list yet: Down brings it, its first row picked)
+    if d < 0 and not (onBar and M:IsOpen()) then return end
+    if bring() then pick(d) end
   end)
   star:SetScript("OnClick", function()
     box:ClearFocus()

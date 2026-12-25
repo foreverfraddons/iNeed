@@ -6,7 +6,7 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.64"
-I.REV = 83
+I.REV = 84
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- an item's name, link, ... (WoW Forever has it in C_Item only: the old global is gone)
