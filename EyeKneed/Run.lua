@@ -538,7 +538,8 @@ function U.Paint()
     P.status:SetText("On the way to the route" .. (d and (" - " .. I.Yards(d)) or ""))
     P.timer:SetText("--:--")
   else
-    P.status:SetText(("Stop %d / %d  -  lap %d"):format(r.idx, n, r.lap + 1))
+    local at, of = U.StopNo(r.route, r.idx)
+    P.status:SetText(("Stop %d / %d  -  lap %d"):format(at, of, r.lap + 1))
     P.timer:SetText(clock(elapsed(r)))
   end
   local total = totals(r)
@@ -578,6 +579,16 @@ end
 
 -- ------------------------------------------------------------------ leading round the loop
 local busy = false                          -- (our own Stop / Aim calls: not a "you stopped it")
+-- which stop of how many, without the points that only lead round things (as the see-through map counts: RouteMap.lua)
+local function stopNo(route, idx)
+  local at, of = 0, 0
+  for k, s in ipairs(route.stops) do if not s.via then of = of + 1; if k <= idx then at = at + 1 end end end
+  -- (on the way between two: the one ahead)
+  local here = route.stops[idx]
+  if here and here.via then at = at % math.max(1, of) + 1 end
+  return at, of
+end
+U.StopNo = stopNo
 local function aimStop()
   local r = run
   if not r then return end
@@ -585,8 +596,8 @@ local function aimStop()
   busy = true
   local st = r.route.stops[r.idx]
   r.at, r.near, r.nearT, r.trying = st, nil, nil, 0
-  TK:Aim({ pt = pt, label = st.via and (r.route.zone .. " - the way round") or ("%s %d/%d"):format(r.route.zone, r.idx, #r.route.stops),
-    sub = itemName(r.route.item) .. " route", key = "route:" .. r.route.id, radius = STOP_R, final = false,
+  TK:Aim({ pt = pt, label = st.via and (r.route.zone .. " - the way round") or ("%s %d/%d"):format(r.route.zone, stopNo(r.route, r.idx)),
+    sub = itemName(r.route.item) .. " route", key = "route:" .. r.route.id, icon = R.ItemIcon(r.route.item), radius = STOP_R, final = false,
     stay = true, mode = "waypoint" })
   busy = false
   TK.onReach = function() U.Next() end
