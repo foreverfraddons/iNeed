@@ -1205,7 +1205,9 @@ local function findItem(item)
         if back and back > 0 then c.lines[#c.lines + 1] = "Limited stock: one more about every " .. I.Time(back) .. "." end
       end
       -- (holiday vendors the event list doesn't know: by their title, after everybody else)
-      if not c.down and not (I.db.sells or {})[id] and hasAny((c.sub or ""):lower(), EVENT_WORDS) then
+      -- (fireworks are sold all year in Stormwind, Ironforge and Booty Bay)
+      local low = (c.sub or ""):lower()
+      if not c.down and not (I.db.sells or {})[id] and not (I.db.price or {})[id] and not low:find("firework", 1, true) and hasAny(low, EVENT_WORDS) then
         c.down = true; c.tags[#c.tags + 1] = "only during a holiday"
       end
     end), here)
@@ -1656,9 +1658,10 @@ local function merchant()
     I.db.price = I.db.price or {}
     I.db.price[id] = seen
     -- (he sells something nobody had seen at him: from now on he counts for it)
+    -- (a summoned repair bot or somebody the database doesn't know is never on the lists)
     local have = {}
     for _, it in ipairs(stockOf(id) or {}) do have[it] = true end
-    for it in pairs(seen) do
+    for it in pairs(D:NPC(id) and not D.SUMMONED[id] and seen or {}) do
       if not have[it] then D:ForgetSellers(); stock = nil; wipe(soldCache); changed = true break end
     end
   end

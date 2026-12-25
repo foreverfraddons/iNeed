@@ -74,9 +74,16 @@ end
 function S.List() return lists().shop end
 -- the entry of an item (or the entry itself, handed in); suffix: of that version alone
 function S.Find(item, suffix)
+  local first, at
   for i, e in ipairs(lists().shop) do
-    if e == item or e.item == item and (suffix == nil or e.suffix == suffix) then return e, i end
+    if e == item then return e, i end
+    if e.item == item then
+      if e.suffix == suffix then return e, i end
+      -- (by the number alone: the entry for any version is meant, before one for a certain version)
+      if suffix == nil and not first then first, at = e, i end
+    end
   end
+  return first, at
 end
 -- an item with one of its enchantments, as a link the game knows (its name and stats)
 function S.VersionLink(item, suffix)
