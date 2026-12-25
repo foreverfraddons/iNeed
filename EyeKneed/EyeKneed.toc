@@ -26,6 +26,8 @@ Shop.lua
 Enchants.lua
 Dungeons.lua
 Prices.lua
+Offer.lua
+Upgrades.lua
 Routes.lua
 Run.lua
 FarmList.lua
