@@ -17,7 +17,9 @@ I.Menu = M
 local btn, menu, opts
 local bar                       -- the search bar (EyeKneedBar)
 local onBar = false             -- the open list hangs on the bar and uses the bar's search box
-local BAR_H, BAR_MIN = 34, 190  -- the bar's height, and the narrowest it gets, at size 100%
+-- the bar's height and the narrowest it gets at size 100% (all of "I need...  (type to search)" can be read), and the
+-- smallest size (user 2026-12-25: "If I go to small the bar disappears" - at 60% it was a 114 x 20 speck)
+local BAR_H, BAR_MIN, BAR_LOW = 34, 260, 0.8
 local function barOn() return I.db.bar.on and true or false end
 -- what stands on the screen: the button, or the bar in its place
 local function anchor() if barOn() then return bar end return btn end
@@ -697,7 +699,7 @@ local function makeSearch(parent, name)
   box.hint:SetWordWrap(false)
   box.hint:SetText("I need...  (type to search)")
   box:SetScript("OnEditFocusGained", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)) end)
-  box:SetScript("OnEditFocusLost", function(s) T.SetBorderColor(s, T.rgba(T.c.line)) end)
+  box:SetScript("OnEditFocusLost", function(s) T.SetBorderColor(s, T.rgba(T.c.line)); s:HighlightText(0, 0) end)
   return box, star
 end
 -- Enter: a waypoint to the first one found
@@ -1108,8 +1110,8 @@ end
 BUILD.bar = function()
   local f = window("EyeKneedBarOptions", "Search bar", 300, "FULLSCREEN_DIALOG")
   local form = newForm(f, 300)
-  form.slider("Size", 0.6, 2.5, 0.05, function() return I.db.bar.scale or 1 end, function(v) I.db.bar.scale = v end, pct)
-  form.slider("Width", 190, 1000, 10, function() local c = I.db.bar; return math.max(BAR_MIN * (c.scale or 1), c.w or 340) end, function(v) I.db.bar.w = v end,
+  form.slider("Size", BAR_LOW, 2.5, 0.05, function() return I.db.bar.scale or 1 end, function(v) I.db.bar.scale = v end, pct)
+  form.slider("Width", 210, 1000, 10, function() local c = I.db.bar; return math.max(BAR_MIN * (c.scale or 1), c.w or 340) end, function(v) I.db.bar.w = v end,
     function(v) return math.floor(v + 0.5) .. "" end)
   form.dropdown("Minimap button", ONOFF, function() return not I.db.minimap.hide end,
     function(id) I.db.minimap.hide = not id; if I.Host and I.Host.RefreshMinimap then I.Host:RefreshMinimap() end end)
@@ -1266,9 +1268,10 @@ local OPTS = {
   { "Reset the list's order", function() M:ResetOrder() end, show = function() return I.db.order ~= nil end },
   { "Search bar instead of the button", get = barOn, set = function(v) M:SetBar(v) end },
   { "Lock it in place", get = function() return I.db.button.locked end, set = function(v) I.db.button.locked = v end },
-  { "Bigger", function() M:Bigger(0.15) end },
-  { "Smaller", function() M:Bigger(-0.15) end },
-  { "Hide it  (/eyekneed button)", function() M:ShowButton(false) end },
+  -- (these two leave the options open and where they are: one click after another, and never by accident on "Hide it")
+  { "Bigger", function() M:Bigger(0.15) end, stay = true },
+  { "Smaller", function() M:Bigger(-0.15) end, stay = true },
+  { "Hide it  (/eyekneed button)", function() M:ShowButton(false) end, gap = 10 },
 }
 local function showOpts()
   if not opts then
@@ -1298,7 +1301,7 @@ local function showOpts()
       r.hl:SetColorTexture(1, 1, 1, 0.08)
       r:SetScript("OnClick", function(s)
         local d = s.opt
-        if d.set then d.set(not d.get()); showOpts() else opts:Hide(); d[2]() end
+        if d.stay then d[2]() elseif d.set then d.set(not d.get()); showOpts() else opts:Hide(); d[2]() end
       end)
       opts.rows[i] = r
     end
@@ -1306,6 +1309,7 @@ local function showOpts()
     if o.show == nil or o.show() then
       r.text:SetText(o[1])
       r.check:SetShown(o.get and o.get() and true or false)
+      y = y - (o.gap or 0)
       r:ClearAllPoints()
       r:SetPoint("TOPLEFT", 6, y)
       r:Show()
@@ -1314,7 +1318,7 @@ local function showOpts()
       r:Hide()
     end
   end
-  opts:SetSize(226, n * 21 + 16)
+  opts:SetSize(226, 8 - y)
   opts:ClearAllPoints()
   local btn = anchor()
   if btn and btn:IsShown() and btn:GetCenter() then
@@ -1325,6 +1329,12 @@ local function showOpts()
     opts:SetPoint("CENTER")
   end
   opts:Show()
+  -- (held to the screen, not to the button or bar: it stays under the mouse while that gets bigger or smaller)
+  local left, top = opts:GetLeft(), opts:GetTop()
+  if left and top then
+    opts:ClearAllPoints()
+    opts:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+  end
 end
 M.ShowOptions = showOpts
 
@@ -1361,6 +1371,8 @@ local function dress(b, size)
     local a = TK:Current()
     if a then GameTooltip:AddLine("Tracking: " .. (a.label or ""), T.c.gold[1], T.c.gold[2], T.c.gold[3], true) end
     GameTooltip:AddLine("Left-click: what do you need?", 1, 1, 1)
+    local key = M.FindKey()
+    if key then GameTooltip:AddLine(((GetBindingText and GetBindingText(key)) or key) .. ": type what you need", 1, 1, 1) end
     GameTooltip:AddLine("Right-click: options" .. (a and " / stop" or ""), 1, 1, 1)
     if not I.db.button.locked then
       GameTooltip:AddLine(s == btn and "Drag to move" or "Drag to move, drag the corner to resize", 0.6, 0.6, 0.6)
@@ -1411,7 +1423,7 @@ end
 -- its top left corner and size on the screen (UIParent units): kept, and put on the bar
 function M:BarResize(left, top, w, h)
   local c = I.db.bar
-  c.scale = math.floor(math.max(0.6, math.min(2.5, h / BAR_H)) * 100 + 0.5) / 100
+  c.scale = math.floor(math.max(BAR_LOW, math.min(2.5, h / BAR_H)) * 100 + 0.5) / 100
   c.w = math.floor(math.max(BAR_MIN * c.scale, math.min(1000, w)) + 0.5)
   c.at = { "TOPLEFT", left / c.scale, (top - (UIParent:GetHeight() or 900)) / c.scale }
   M:SizeBar()
@@ -1421,9 +1433,20 @@ local function screenRect(f)
   return (f:GetLeft() or 0) * s, (f:GetTop() or 0) * s, (f:GetRight() or 0) * s, (f:GetBottom() or 0) * s
 end
 local function placeBar() if not bar then return end T.Place(bar, I.db.bar.at, "CENTER", 0, -180) end
+-- (made smaller than it may be now: back to a size you can see and grab, its corner where it was)
+local function healBar()
+  local c = I.db.bar
+  local s = c.scale or 1
+  if s < BAR_LOW then
+    if c.at then c.at = { c.at[1], (c.at[2] or 0) * s / BAR_LOW, (c.at[3] or 0) * s / BAR_LOW } end
+    c.scale = BAR_LOW
+  end
+  c.w = math.max(c.w or 340, BAR_MIN * (c.scale or 1))
+end
 local function buildBar()
+  healBar()
   bar = CreateFrame("Frame", "EyeKneedBar", UIParent)
-  bar:SetFrameStrata("MEDIUM")
+  bar:SetFrameStrata("HIGH")          -- (over action bars and unit frames: a small one could lie behind them; the list is DIALOG)
   bar:SetMovable(true)
   bar:SetClampedToScreen(true)
   M:SizeBar()
@@ -1558,7 +1581,9 @@ local function buildBar()
 end
 -- a click anywhere else: you're walking again, not typing
 I:On("GLOBAL_MOUSE_DOWN", function()
-  if bar and bar.box:HasFocus() and not bar.box:IsMouseOver() then bar.box:ClearFocus() end
+  for _, box in ipairs({ bar and bar.box or false, menu and menu.ownSearch or false }) do
+    if box and box:HasFocus() and not box:IsMouseOver() then box:ClearFocus() end
+  end
 end)
 
 -- (for EllesmereUI's Unlock Mode, which wants the frame at login: made hidden when it isn't in use)
@@ -1612,16 +1637,73 @@ function M:ButtonScale(s)
 end
 -- a step bigger or smaller (the options)
 function M:Bigger(d)
-  if not barOn() then return M:ButtonScale(math.max(0.6, math.min(2, (I.db.button.scale or 1) + d))) end
+  if not barOn() then
+    local c = I.db.button
+    local s = math.max(0.6, math.min(2, (c.scale or 1) + d))
+    if btn and btn:GetLeft() then
+      -- (round its middle: it doesn't wander off)
+      local left, top, right, bottom = screenRect(btn)
+      c.at = { "TOPLEFT", (left + right) / 2 / s - 23, ((top + bottom) / 2 - (UIParent:GetHeight() or 900)) / s + 23 }
+      M:ButtonScale(s)
+      T.Place(btn, c.at, "CENTER", 320, -140)
+      return
+    end
+    return M:ButtonScale(s)
+  end
   if not bar then return end
   local left, top, right, bottom = screenRect(bar)
   local s = I.db.bar.scale or 1
-  local k = math.max(0.6, math.min(2.5, s + d)) / s
+  local k = math.max(BAR_LOW, math.min(2.5, s + d)) / s
   M:BarResize(left, top, (right - left) * k, (top - bottom) * k)
   placeBar()
 end
 
+-- ------------------------------------------------------------------ the key: Ctrl+F, and type
+-- (user 2026-12-25: "sets cursor into search bar so I can press Ctrl + F and start typing")
+local FIND = "EYEKNEED_FIND"
+_G["BINDING_NAME_" .. FIND] = "Find: type what you need"
+function M.FindKey() return GetBindingKey and GetBindingKey(FIND) or nil end
+-- the cursor into the search bar; with the button (or nothing) on the screen: the list opened, the cursor in its box
+function M:Find()
+  if not I.ready or not UIParent:IsShown() or (I.Layout and I.Layout.Active and I.Layout:Active()) then return end
+  local box
+  if barOn() and bar and bar:IsShown() then
+    if opts then opts:Hide() end
+    box = bar.box
+  else
+    if not M:IsOpen() then openList("") end
+    if not M:IsOpen() then return end           -- (no ForeverDB)
+    box = menu.search
+  end
+  box:SetFocus()
+  box:HighlightText()                           -- (what stood there goes with the first letter)
+end
+-- (a frame later: the key itself must not land in the box)
+function EyeKneed_Find() I.After(0, function() M:Find() end) end
+-- Ctrl+F is given once, and only when nothing else has it; after that it is yours to change (the game's Keybindings)
+local function giveKey()
+  if not (SetBinding and GetBindingKey and GetBindingAction) then return end
+  if I.InCombat() then M.keyLater = true return end
+  local set = GetCurrentBindingSet and GetCurrentBindingSet() or 1
+  local kept = set == 2 and I.char or EyeKneedDB          -- (this character's own keys, or the account's)
+  if kept.findKey then return end
+  if GetBindingKey(FIND) then kept.findKey = true return end
+  -- (true: also what an action bar addon has put on it for now)
+  local has = GetBindingAction("CTRL-F", true)
+  if has and has ~= "" then
+    kept.findKey = true
+    I:Print("Ctrl+F is already used for " .. ((GetBindingName and GetBindingName(has)) or has)
+      .. ". Pick a key for \"Find: type what you need\" in the game's Keybindings, under AddOns.")
+    return
+  end
+  if not SetBinding("CTRL-F", FIND) then return end          -- (refused: the next login tries again)
+  kept.findKey = true
+  if SaveBindings then pcall(SaveBindings, (set == 1 or set == 2) and set or 1) end
+end
+I:On("PLAYER_REGEN_ENABLED", function() if M.keyLater then M.keyLater = nil; giveKey() end end)
+
 I:On("IN_READY", function()
+  I.After(8, giveKey)                           -- (the player's own keys are long loaded by then)
   T.ApplyCommandCenter()
   present()
 end)

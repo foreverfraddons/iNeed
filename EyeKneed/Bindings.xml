@@ -1,3 +1,4 @@
 <Bindings>
 	<Binding name="EYEKNEED_ROUTEMAP" category="ADDONS">EyeKneed_ToggleRouteMap()</Binding>
+	<Binding name="EYEKNEED_FIND" category="ADDONS">EyeKneed_Find()</Binding>
 </Bindings>

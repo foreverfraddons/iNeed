@@ -41,7 +41,7 @@ local ELEMS = {
     scale = function() return look().winScale or 1 end, setScale = function(s) look().winScale = s end,
     frame = function() return _G.EyeKneedTeach end },
   -- (the search bar in the button's place: its grip sets the width too)
-  { key = "bar", label = "Search bar", point = "CENTER", x = 0, y = -180, min = 0.6, max = 2.5,
+  { key = "bar", label = "Search bar", point = "CENTER", x = 0, y = -180, min = 0.8, max = 2.5,
     size = function() return I.Menu.BarSize() end,
     get = function() return I.db.bar.at end, set = function(v) I.db.bar.at = v end,
     scale = function() return I.db.bar.scale or 1 end, setScale = function(s) I.db.bar.scale = s end,
