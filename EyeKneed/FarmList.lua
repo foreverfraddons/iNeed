@@ -171,7 +171,7 @@ function F.StartLeg(k)
   local p = F.plan
   if not (p and p.legs[k]) then return end
   p.at = k
-  p.running = true
+  p.running, p.next = true, nil
   local leg = p.legs[k]
   -- (what you still need now - you may have picked some up on the way)
   local goals = {}
@@ -194,17 +194,50 @@ function F.Start()
   F.StartLeg(1)
 end
 -- a leg's goals reached: the next leg; ended by you: the plan stops (Start picks it up again)
-I:On("IN_RUN_DONE", function(why)
+I:On("IN_RUN_DONE", function(why, r)
   local p = F.plan
   if not (p and p.running) or why == "replaced" then return end
+  -- (another route, started by hand while the plan waits: not the plan's leg)
+  if r and p.legs[p.at] and r.route ~= p.legs[p.at].route then return end
   if why == "goal" and p.legs[p.at + 1] then
+    p.next = true
     I:Print("Farm list: next leg in a few seconds - " .. p.legs[p.at + 1].route.zone .. ".")
-    I.After(5, function() if F.plan == p and p.running then F.StartLeg(p.at + 1) end end)
+    I.After(5, function() if F.plan == p and p.running and p.next and not I.Run.Current() then F.StartLeg(p.at + 1) end end)
   else
     p.running = false
     if why == "goal" then I:Print("Farm list: done - everything on it is farmed.") end
   end
 end)
+
+-- the plan you are running, kept over a /reload with the route itself (Run.lua); -1 = no goal (SavedVariables can't hold "endless")
+function F.Pack(run)
+  local p = F.plan
+  if not (p and p.running and p.legs[p.at]) then return nil end
+  -- on: its leg is the route being run; next: a leg is done, the next one about to start; neither: you went off to do something else
+  local on = run ~= nil and run.route == p.legs[p.at].route
+  local out = { at = p.at, legs = {}, on = on, next = not on and p.next or nil }
+  for k, l in ipairs(p.legs) do
+    local goals = {}
+    for i, g in ipairs(l.goals) do goals[i] = { g[1], g[2] == math.huge and -1 or g[2] } end
+    -- (the leg you are on is kept as the route)
+    out.legs[k] = { goals = goals, route = not (on and k == p.at) and I.Run.PackRoute(l.route) or nil }
+  end
+  return out
+end
+function F.Unpack(t, run)
+  if type(t.legs) ~= "table" or not t.legs[t.at or 0] or F.plan then return end
+  -- (its route couldn't be taken up: the plan can't go on by itself)
+  if t.on and not run then return end
+  local legs = {}
+  for k, l in ipairs(t.legs) do
+    local route = t.on and k == t.at and run.route or l.route
+    if not I.Run.GoodRoute(route) or type(l.goals) ~= "table" then return end
+    for _, g in ipairs(l.goals) do if g[2] == -1 then g[2] = math.huge end end
+    legs[k] = { route = route, goals = l.goals }
+  end
+  F.plan = { legs = legs, cant = {}, at = t.at, running = t.on or false }
+  if t.next and not run and not I.Track:Current() and legs[t.at + 1] then F.StartLeg(t.at + 1) end
+end
 
 -- ------------------------------------------------------------------ the window
 local ROWS = 8

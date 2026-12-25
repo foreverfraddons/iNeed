@@ -619,6 +619,19 @@ local function stuckAt(r, here, pt, dt)
   r.trying = (r.trying or 0) + dt
   return r.trying >= STUCK_SECS
 end
+-- creature camps: EverArrow follows every creature's own spot like a quest's kill objective - closest first,
+-- the killed / empty ones wait for their respawn, all of them on the minimap (EverArrow Spots.lua)
+local function followSpots(r)
+  local EA = TK.EA and TK.EA()
+  if not (r.route.camp and r.route.mobs and EA and EA.FollowSpots) then return end
+  local entries = {}
+  for _, m in ipairs(r.route.mobs) do
+    entries[#entries + 1] = { key = m[3], name = m[4], pt = { i = r.route.inst, x = m[1], y = m[2] } }
+  end
+  local ok, res = pcall(EA.FollowSpots, EA, { source = "EyeKneed", id = r.route.id, entries = entries, quiet = true,
+    title = r.route.zone .. " (" .. itemName(r.route.item) .. ")" })
+  r.spots = ok and res and true or nil
+end
 local function begin()
   local r = run
   if not r or r.phase ~= "travel" then return end
@@ -632,18 +645,7 @@ local function begin()
   TK:Stop("route")
   busy = false
   snd("start")
-  -- creature camps: EverArrow follows every creature's own spot like a quest's kill objective - closest first,
-  -- the killed / empty ones wait for their respawn, all of them on the minimap (EverArrow Spots.lua)
-  local EA = TK.EA and TK.EA()
-  if r.route.camp and r.route.mobs and EA and EA.FollowSpots then
-    local entries = {}
-    for _, m in ipairs(r.route.mobs) do
-      entries[#entries + 1] = { key = m[3], name = m[4], pt = { i = r.route.inst, x = m[1], y = m[2] } }
-    end
-    local ok, res = pcall(EA.FollowSpots, EA, { source = "EyeKneed", id = r.route.id, entries = entries, quiet = true,
-      title = r.route.zone .. " (" .. itemName(r.route.item) .. ")" })
-    r.spots = ok and res and true or nil
-  end
+  followSpots(r)
   I:Print(("Route started: |cffe0b04a%s|r, %s.%s"):format(r.route.zone,
     r.spots and (#r.route.mobs .. " creatures - EverArrow leads you from one to the next") or (#r.route.stops .. " stops"),
     r.goal and (" Goal: " .. goalsText(r) .. ".") or ""))
@@ -1065,6 +1067,106 @@ function U.Animate(self, el)
   end
   if t > tg + 1.5 then self:SetScript("OnUpdate", nil) end
 end
+
+-- ------------------------------------------------------------------ over a /reload (user 2026-12-24: "reload is clearing routes in progress")
+-- What is under way - the farming route with all it counted, the farm list's plan, the place you are being led to - is kept with the
+-- character when the interface goes away (/reload, logging out) and taken up again where it was. The route is kept as it is, with its stops:
+-- worked out anew it could be another loop.
+local SKIP = { pts = true, allPts = true }        -- (the single spots each stop stands for: only for working a loop out)
+local function plain(v, deep)
+  local t = type(v)
+  if t == "number" then return v == v and v ~= math.huge and v ~= -math.huge and v or nil end
+  if t == "string" or t == "boolean" then return v end
+  if t ~= "table" or deep > 6 then return nil end
+  local out = {}
+  for k, x in pairs(v) do
+    if (type(k) == "number" or type(k) == "string") and not SKIP[k] then out[k] = plain(x, deep + 1) end
+  end
+  return out
+end
+function U.PackRoute(route)
+  local out = plain(route, 0)
+  -- (its loop was still being worked out: done again from the start)
+  if R.Finishing(route) or R.Refining(route) then out.round = nil end
+  return out
+end
+function U.GoodRoute(r)
+  if not (type(r) == "table" and type(r.stops) == "table" and #r.stops > 0 and type(r.inst) == "number" and r.item and r.id and type(r.zone) == "string"
+    and type(r.keys) == "table") then return false end
+  for _, st in ipairs(r.stops) do if type(st) ~= "table" or type(st.x) ~= "number" or type(st.y) ~= "number" then return false end end
+  return true
+end
+local function save()
+  if not I.char or not I.db or U.waiting then return end          -- (what was kept isn't taken up yet: it stays as it is)
+  local out = { at = time and time() or 0 }
+  local r = run
+  if r then
+    local k = { route = U.PackRoute(r.route), phase = r.phase, items = plain(r.items, 0), junk = plain(r.junk, 0), money = r.money, nodes = r.nodes, kills = r.kills,
+      lap = r.lap, visited = r.visited, idx = r.idx, first = r.first, secs = r.t0 and now() - r.t0 or nil, goals = plain(r.goals, 0), goal = r.goal, goalItem = r.goalItem, cant = {} }
+    for i, st in ipairs(r.route.stops) do if r.cantReach[st] then k.cant[#k.cant + 1] = i end end
+    out.run = k
+  end
+  -- (led to a place, also beside a route; the route's own way there comes back with the route)
+  local a = TK:Current()
+  if a and a.pt and not a.stay and not (r and a.key == "route:" .. r.route.id) then out.go = { pt = plain(a.pt, 0), name = a.label, key = a.key, icon = plain(a.icon, 0), npcName = a.npcName, mode = a.mode }
+  end
+  out.farm = I.Farm and I.Farm.Pack and I.Farm.Pack(r) or nil
+  I.char.trip = (out.run or out.go or out.farm) and out or nil
+end
+U.Save = save
+I:On("PLAYER_LOGOUT", function() local ok = pcall(save); if not ok and I.char then I.char.trip = nil end end)
+
+local function restoreRun(k)
+  if not U.GoodRoute(k.route) then return false end
+  local route = k.route
+  local n = #route.stops
+  local function at(i) i = tonumber(i) or 1; return i >= 1 and i <= n and i or 1 end
+  local r = { route = route, phase = k.phase == "run" and "run" or "travel", items = k.items or {}, junk = k.junk or {}, money = k.money or 0, nodes = k.nodes or 0,
+    kills = k.kills or 0, seen = {}, lap = k.lap or 0, visited = k.visited or 0, idx = at(k.idx), first = at(k.first), cantReach = {},
+    goals = type(k.goals) == "table" and #k.goals > 0 and k.goals or nil, goalItem = k.goalItem or route.item }
+  r.goal = r.goals and k.goal or nil
+  for _, i in ipairs(k.cant or {}) do if route.stops[i] then r.cantReach[route.stops[i]] = true end end
+  -- (the time away doesn't count)
+  if r.phase == "run" then r.t0 = now() - (tonumber(k.secs) or 0) end
+  run = r
+  if not panel then buildPanel() end
+  panel:Show()
+  if r.phase == "travel" then
+    local _, d = R.Entry(route, D:PlayerPos())
+    if d and d <= START_R then begin() else U.LeadToStart() end
+  else
+    r.at = route.stops[r.idx]
+    followSpots(r)
+    if not r.spots then aimStop() end
+    I:Print(("Your route goes on: |cffe0b04a%s|r, %s so far.%s"):format(route.zone, clock(elapsed(r)), r.goal and (" Goal: " .. goalsText(r) .. ".") or ""))
+  end
+  if R.Finish then R.Finish(route) end
+  U.Paint()
+  return true
+end
+local GO_FOR = 2 * 3600                            -- (a place you were on your way to longer ago than that: no longer)
+function U.Restore()
+  U.waiting = nil
+  local t = I.char and I.char.trip
+  if type(t) ~= "table" then return end
+  I.char.trip = nil
+  if run or TK:Current() then return end           -- (you were quicker: something new is under way)
+  D:Load()
+  if type(t.run) == "table" then
+    local ok, res = pcall(restoreRun, t.run)
+    if not ok then I:Debug("route not taken up again: " .. tostring(res)); U.err = res; run = nil; if panel then panel:Hide() end end
+  end
+  if type(t.go) == "table" and type(t.go.pt) == "table" and type(t.go.pt.x) == "number" and t.go.name and (time and time() or 0) - (t.at or 0) < GO_FOR then
+    pcall(I.Go, I, t.go, t.go.mode, true)
+  end
+  if type(t.farm) == "table" and I.Farm and I.Farm.Unpack then pcall(I.Farm.Unpack, t.farm, run) end
+end
+-- (EverArrow is ready and you are in the world: a moment after the loading screen)
+I:On("IN_READY", function()
+  if U.waiting or not (I.char and I.char.trip) then return end
+  U.waiting = true
+  I.After(2.5, function() if U.waiting then U.Restore() end end)
+end)
 
 I:Command("route", "the route you're running: /eyekneed route end", function(rest)
   if (rest or ""):lower():find("end") then if run then U.Finish("ended") else I:Print("No route running.") end
