@@ -170,24 +170,17 @@ local function mine(id)
   return f:find(I.player.faction, 1, true) ~= nil, true
 end
 
--- what a vendor sells, from ForeverDB (vend: per item its vendors; vendx: a vendor's recorded list)
+-- what a vendor sells, from ForeverDB (every table that names him: D:VendorTable)
 local stock
 local function stockOf(npc)
   if not stock then
     stock = {}
-    for item, list in pairs(D.db.vend or {}) do
+    for item, list in pairs(D:VendorTable()) do
       for _, v in ipairs(list) do
         local t = stock[v]
         if not t then t = {}; stock[v] = t end
         t[#t + 1] = item
       end
-    end
-    for v, list in pairs(D.db.vendx or {}) do
-      local t = stock[v] or {}
-      stock[v] = t
-      local have = {}
-      for _, it in ipairs(t) do have[it] = true end
-      for item in pairs(list) do if type(item) == "number" and not have[item] then t[#t + 1] = item end end
     end
   end
   return stock[npc]
@@ -397,8 +390,7 @@ function C:Build()
   local spf = DB.spf or {}
   local learnedRep, learnedSell = I.db.repair or {}, I.db.sells or {}
   for _, k in ipairs({ "repair", "food", "inn", "stable", "class", "bank", "auction", "trade", "ammo", "reagent" }) do byService[k] = {} end
-  -- who sells arrows / bullets: the vendor ammunition (ForeverDB's vendor lists hold 30 vendors an
-  -- item, so every kind is looked at) and any item of the Projectile class; plus the recorded lists
+  -- who sells arrows / bullets: the vendor ammunition and any item of the Projectile class
   local arrowV, bulletV = {}, {}
   C.ARROWS, C.BULLETS = {}, {}
   for _, it in ipairs(AMMO.arrow) do C.ARROWS[it] = true end
@@ -408,31 +400,23 @@ function C:Build()
       if row[6] == 2 then C.ARROWS[it] = true elseif row[6] == 3 then C.BULLETS[it] = true end
     end
   end
-  for it in pairs(C.ARROWS) do for _, v in ipairs(DB.vend and DB.vend[it] or {}) do arrowV[v] = true end end
-  for it in pairs(C.BULLETS) do for _, v in ipairs(DB.vend and DB.vend[it] or {}) do bulletV[v] = true end end
-  for v, l in pairs(DB.vendx or {}) do
-    for it in pairs(l) do
-      if C.ARROWS[it] then arrowV[v] = true elseif C.BULLETS[it] then bulletV[v] = true end
-    end
-  end
+  for it in pairs(C.ARROWS) do for _, v in ipairs(D:Sellers(it)) do arrowV[v] = true end end
+  for it in pairs(C.BULLETS) do for _, v in ipairs(D:Sellers(it)) do bulletV[v] = true end end
   -- who sells spell reagents: a rogue's are sold by other people than everyone else's, so those only count for rogues
   local reagV, myReag = {}, {}
   for _, it in ipairs(C.REAGENTS[I.player.class] or {}) do myReag[it] = true end
   for cls, l in pairs(C.REAGENTS) do
     if cls ~= "ROGUE" or I.player.class == "ROGUE" then
       for _, it in ipairs(l) do
-        for _, v in ipairs(DB.vend and DB.vend[it] or {}) do
+        for _, v in ipairs(D:Sellers(it)) do
           reagV[v] = reagV[v] or {}
           if myReag[it] then reagV[v].mine = true end
-        end
-        for v, have in pairs(DB.vendx or {}) do
-          if have[it] then reagV[v] = reagV[v] or {}; if myReag[it] then reagV[v].mine = true end end
         end
       end
     end
   end
-  for _, id in ipairs(spf.Food or {}) do for _, v in ipairs(DB.vend and DB.vend[id] or {}) do foodV[v] = true end end
-  for _, id in ipairs(spf.Drink or {}) do for _, v in ipairs(DB.vend and DB.vend[id] or {}) do drinkV[v] = true end end
+  for _, id in ipairs(spf.Food or {}) do for _, v in ipairs(D:Sellers(id)) do foodV[v] = true end end
+  for _, id in ipairs(spf.Drink or {}) do for _, v in ipairs(D:Sellers(id)) do drinkV[v] = true end end
   local classSub = (I.player.className or ""):lower() .. " trainer"
   local profT = spf.ProfessionTrainers or {}
   for id, n in pairs(DB.npc) do
@@ -545,10 +529,12 @@ local function npcCands(ids, here, each)
     if #pts == 0 then return end
     local best, bd
     if here then
+      -- (one you can walk to before one on an island)
+      local walk
       for _, p in ipairs(pts) do
         if p.i == here.i then
-          local d = D.Dist(here, p)
-          if not bd or d < bd then best, bd = p, d end
+          local d, w = D.Dist(here, p), D.CanWalk(here, p)
+          if not bd or w and not walk or w == walk and d < bd then best, bd, walk = p, d, w end
         end
       end
     end
@@ -561,7 +547,7 @@ local function npcCands(ids, here, each)
       if side == "mine" then sureFaction = true end
     end
     local c = { key = "c" .. id, id = id, name = n[1], sub = n[2], pt = pt, dist = bd,
-      far = best == nil, sure = sureFaction, tags = {}, lines = {} }
+      far = best == nil, sure = sureFaction, tags = {}, lines = {}, pts = best == nil and #pts > 1 and pts or nil }
     -- only there during a game event (ForeverDB nevent / gevent): said, and ranked after the others
     local ev = D.db.nevent and D.db.nevent[id]
     if ev then
@@ -581,10 +567,22 @@ local function npcCands(ids, here, each)
 end
 -- nearest first; the ones you can't walk to (other continent, an island) after, by travel time
 local function sortCands(list, here)
+  local near = 0
   for _, c in ipairs(list) do
-    -- (how long the trip there takes is only worked out for the ones the list shows: Menu.lua)
-    if c.far or (here and not D.CanWalk(here, c.pt)) then c.far = true end
-    c.rank = (c.far and (1e6 + (c.dist or 5e5))) or (c.dist or 9e5)
+    if c.far or (here and not D.CanWalk(here, c.pt)) then c.far = true
+    elseif (c.rankAdd or 0) < 1e6 then near = near + 1 end          -- (the ones put last for good leave room for a far one)
+  end
+  -- (about how long the trip takes, for the ones you can't walk to - only when there is room for any of them; they counted as equally far
+  -- before, so the first by name won: R-3. The ones the list shows are timed properly, Menu.lua)
+  local reach = here and near < MAXC and near < #list and I.Travel and I.Travel.Reach and I.Travel:Reach(here)
+  for _, c in ipairs(list) do
+    local s
+    if c.far and reach then
+      s = reach(c.pt)
+      for _, p in ipairs(c.pts or {}) do local v = reach(p); if v and (not s or v < s) then s, c.pt = v, p end end
+    end
+    c.pts = nil
+    c.rank = c.far and 1e6 + (s and math.min(4e5, s * 7) or 5e5) or (c.dist or 9e5)
     if c.sure == false then c.rank = c.rank + 150 end       -- a little way back: not confirmed
     if c.rankAdd then c.rank = c.rank + c.rankAdd end
     if c.down then c.rank = c.rank + 1e5 end
@@ -1190,7 +1188,7 @@ end
 local function findItem(item)
   return function(here)
     local DB = D.db
-    return sortCands(npcCands(DB.vend[item] or {}, here, function(c, _, id)
+    return sortCands(npcCands(D:Sellers(item), here, function(c, _, id)
       if not mine(id) then return false end
       if C.Gone(id) then return false end
       c.repItem = item
@@ -1198,6 +1196,18 @@ local function findItem(item)
       local p = C.Price(id, item)
       if p then c.tags[#c.tags + 1] = I.Money(p) .. ((x and x.s and x.s > 1) and (" for " .. x.s) or "") end
       for _, r in ipairs((x and x.r) or {}) do c.lines[#c.lines + 1] = r end
+      -- (only a few in stock: said, he may be sold out)
+      local lim = DB.vlim and DB.vlim[id] and DB.vlim[id][item]
+      local few = type(lim) == "table" and tonumber(lim[1]) or x and tonumber(x.n)
+      if few and few > 0 then
+        c.tags[#c.tags + 1] = "only " .. few .. " in stock"
+        local back = type(lim) == "table" and tonumber(lim[2])
+        if back and back > 0 then c.lines[#c.lines + 1] = "Limited stock: one more about every " .. I.Time(back) .. "." end
+      end
+      -- (holiday vendors the event list doesn't know: by their title, after everybody else)
+      if not c.down and not (I.db.sells or {})[id] and hasAny((c.sub or ""):lower(), EVENT_WORDS) then
+        c.down = true; c.tags[#c.tags + 1] = "only during a holiday"
+      end
     end), here)
   end
 end
@@ -1387,7 +1397,7 @@ C.NOT_IN_FOREVER = {}
 function C.Gone(id)
   local v = goneCache[id]
   if v ~= nil then return v end
-  v = C.NOT_IN_FOREVER[id] == true
+  v = C.NOT_IN_FOREVER[id] == true or D.SUMMONED[id] == true          -- (a repair bot somebody threw down: not there any more)
   if v then goneCache[id] = v; return v end
   local evs = D.db.nevent and D.db.nevent[id]
   if evs and not ((I.db.sells or {})[id] or (I.db.repair or {})[id] ~= nil) then
@@ -1414,7 +1424,7 @@ local function buildNames()
   end
   -- items you can buy, and items that drop from creatures with a known spot (their Farm row - Routes.lua)
   local seen = {}
-  for id in pairs(DB.vend or {}) do
+  for id in pairs(D:VendorTable()) do
     local it = DB.item and DB.item[id]
     if it and it[1] and C.Sold(id) then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
   end
@@ -1474,14 +1484,14 @@ function C.Sold(id)
   if v ~= nil then return v end
   v = false
   local DB = D.db
-  for _, npc in ipairs(DB.vend and DB.vend[id] or {}) do
+  for _, npc in ipairs(D:Sellers(id)) do
     if (DB.spw["c" .. npc] or (DB.spm and DB.spm["c" .. npc])) and not C.Gone(npc) then v = true break end
   end
   soldCache[id] = v
   return v
 end
 function C.BuyQuery(id)
-  if not (D.db.vend and D.db.vend[id]) or not C.Sold(id) then return nil end
+  if not D.db or not C.Sold(id) then return nil end
   return q("item" .. id, "Buy: " .. C.ItemName(id), itemIcon(id), findItem(id), { itemID = id, spec = { kind = "item", id = id } })
 end
 -- (user 2026-12-13: no "Kill for" rows - every item that really drops from creatures has a Farm row instead
@@ -1645,6 +1655,12 @@ local function merchant()
   if seen then
     I.db.price = I.db.price or {}
     I.db.price[id] = seen
+    -- (he sells something nobody had seen at him: from now on he counts for it)
+    local have = {}
+    for _, it in ipairs(stockOf(id) or {}) do have[it] = true end
+    for it in pairs(seen) do
+      if not have[it] then D:ForgetSellers(); stock = nil; wipe(soldCache); changed = true break end
+    end
   end
   local old = I.db.sells[id]
   if (food or drink or old) and not (old and old.food == food and old.drink == drink) then

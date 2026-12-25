@@ -740,6 +740,49 @@ function TR:Route(here, to, label, opts)
   return { steps = steps, t = total, to = to }
 end
 
+-- about how long it takes to many places at once: TR:Reach(here) -> function(pt) -> seconds or nil. The same ways as a trip (flights, ships,
+-- hearthstone), worked out once to every flight master, dock and landing; from there on foot in a straight line. For picking the
+-- nearest of many places you can't walk to; the ones shown are timed properly (Estimate).
+local reach
+function TR:Reach(here)
+  local t = GetTime and GetTime() or 0
+  if reach and t - reach.t < 10 and here.i == reach.here.i and D.Dist(here, reach.here) < 60 then return reach.fn end
+  local ok, V, edges = pcall(graph, here, here)
+  if not ok then return function() end end
+  local dist, done = { 0 }, { [2] = true }
+  while true do
+    local u, best
+    for v, d in pairs(dist) do if not done[v] and (not best or d < best) then u, best = v, d end end
+    if not u then break end
+    done[u] = true
+    for _, e in ipairs(edges(u)) do
+      local v, nd = e[1], best + e[2]
+      if not done[v] and (not dist[v] or nd < dist[v]) then dist[v] = nd end
+    end
+  end
+  -- (by the land they are on: from there you walk)
+  local on = {}
+  local speed = TR.Speed()
+  for v, d in pairs(dist) do
+    if v ~= 2 then
+      local p = V[v].pt
+      local k = p.i .. ":" .. D.Landmass(p)
+      on[k] = on[k] or {}
+      table.insert(on[k], { x = p.x, y = p.y, t = d })
+    end
+  end
+  local function fn(pt)
+    local best
+    for _, p in ipairs(on[pt.i .. ":" .. D.Landmass(pt)] or {}) do
+      local s = p.t + math.sqrt((p.x - pt.x) ^ 2 + (p.y - pt.y) ^ 2) / speed
+      if not best or s < best then best = s end
+    end
+    return best
+  end
+  reach = { t = t, here = { i = here.i, x = here.x, y = here.y }, fn = fn }
+  return fn
+end
+
 -- seconds of the fastest way (nil when there is none: an island with no flight path you know)
 function TR:Estimate(here, to)
   -- (EverArrow leads the way: its own trip planner says how long - the same flights, boats and hearthstone)

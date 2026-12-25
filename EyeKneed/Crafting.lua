@@ -152,7 +152,7 @@ end
 -- { { kind, text }, ... }: vendor, farm (a route), make (a recipe), drop, ah
 function K.Ways(item)
   local out = {}
-  if D.db.vend and D.db.vend[item] then out[#out + 1] = { "buy", "vendors sell it" } end
+  if D:Sellers(item)[1] then out[#out + 1] = { "buy", "vendors sell it" } end
   if I.Routes and I.Routes.Has(item) then
     local k = I.Routes.Sources(item, true).kind
     out[#out + 1] = { "farm", k == "mining" and "mining route" or k == "herb" and "herb route" or k == "skin" and "skinning route" or

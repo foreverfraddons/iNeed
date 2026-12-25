@@ -173,6 +173,32 @@ function D:Points(key)
   pointCache[key] = c
   return c
 end
+-- who sells what: { [item] = { npc, ... } } (R-3, 2026-12-25). ForeverDB's `vend` stopped at 30 sellers an item, the lowest numbers first
+-- (Coarse Thread: nobody in Orgrimmar, so the "nearest" one stood on another continent). The prices seen at each vendor (vp), what he has few
+-- of (vlim), his recorded list (vendx) and the prices you saw yourself name the others.
+-- summoned by a player, there for minutes: nobody to send you to
+D.SUMMONED = { [14337] = true, [254695] = true, [279949] = true }
+local sellers, sellersOf
+function D:VendorTable()
+  if not DB then return {} end
+  if sellers and sellersOf == DB then return sellers end
+  local out, has = {}, {}
+  local function add(item, npc)
+    if type(item) ~= "number" or type(npc) ~= "number" or D.SUMMONED[npc] or not (DB.npc and DB.npc[npc]) then return end
+    local l, h = out[item], has[item]
+    if not l then l, h = {}, {}; out[item], has[item] = l, h end
+    if not h[npc] then h[npc] = true; l[#l + 1] = npc end
+  end
+  for item, l in pairs(DB.vend or {}) do for _, npc in ipairs(l) do add(item, npc) end end
+  for _, t in ipairs({ DB.vp or {}, DB.vlim or {}, DB.vendx or {}, I.db and I.db.price or {} }) do
+    for npc, l in pairs(t) do if type(l) == "table" then for item in pairs(l) do add(item, npc) end end end
+  end
+  sellers, sellersOf = out, DB
+  return out
+end
+function D:ForgetSellers() sellers = nil end
+function D:Sellers(item) return D:VendorTable()[item] or {} end
+
 function D.Nearest(from, pts)
   local best, bd
   for _, p in ipairs(pts) do
