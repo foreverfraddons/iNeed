@@ -31,6 +31,7 @@ C.ICONS = {
   anvil = ICON .. "INV_Hammer_20",
   forge = ICON .. "Spell_Fire_FlameBlades",
   bank = ICON .. "INV_Misc_Bag_07",
+  gbank = ICON .. "INV_Shirt_GuildTabard_01",
   search = ICON .. "INV_Misc_Spyglass_03",
 }
 
@@ -515,7 +516,9 @@ local function dropper(DB, id)
   end
   return false
 end
-function C:Forget() built = nil; byService = {}; subs = {}; profs = {}; foodV, drinkV = {}, {}; names = nil; C.queries = nil; C.mail = nil end
+-- (mailboxes and guild banks placed while a map gave no position)
+function C.ForgetPlaces() C.mail, C.vaults = nil, nil end
+function C:Forget() built = nil; byService = {}; subs = {}; profs = {}; foodV, drinkV = {}, {}; names = nil; C.queries = nil; C.mail = nil; C.vaults = nil end
 
 -- ------------------------------------------------------------------ candidates
 local MAXC = 12
@@ -792,6 +795,61 @@ local function findMail(here)
       out[#out + 1] = { key = "o" .. tostring(m.obj), name = "Mailbox", sub = D:ZoneName(m.pt), pt = m.pt,
         dist = here and D.Dist(here, m.pt) or nil, sure = true, tags = {}, lines = {} }
     end
+  end
+  return sortCands(out, here)
+end
+
+-- (user 2026-12-25: "Guild banks don't show up in the list") the objects called Guild Vault, beside the bankers of the capitals and of the
+-- goblins' towns: WoW Forever's own, so ForeverDB has them only from players who stood at one
+local function findVault(here)
+  if C.vaults and C.vaultMiss and (GetTime and GetTime() or 0) - C.vaultMiss > 10 then C.vaults = nil end
+  if not C.vaults then
+    C.vaults = {}
+    local miss0, me = D.mapMiss, I.player.faction
+    local bankers = {}
+    for id in pairs(byService.bank) do
+      for _, z in ipairs(D.db.spwz and D.db.spwz["c" .. id] or {}) do
+        if type(z[2]) == "number" and type(z[3]) == "number" then bankers[#bankers + 1] = { i = z[1], x = z[2], y = z[3], z = z[4], id = id } end
+      end
+      for _, p in ipairs(D:Points("c" .. id)) do bankers[#bankers + 1] = { i = p.i, x = p.x, y = p.y, id = id } end
+    end
+    for id, name in pairs(D.db.obj or {}) do
+      if type(name) == "table" then name = name[1] end
+      if name == "Guild Vault" then
+        local key = "o" .. id
+        for _, p in ipairs(D.db.ihz and D.db.ihz[key] and D:MailSpots(key) or D:SeenSpots(key)) do
+          -- the bankers beside it say whose it is, and how high it stands
+          local b, bd
+          for _, k in ipairs(bankers) do
+            local d = k.i == p.i and D.Dist(k, p)
+            if d and d < 60 and (not bd or d < bd) then b, bd = k, d end
+          end
+          if not p.z then
+            local zd
+            for _, k in ipairs(bankers) do
+              local d = k.i == p.i and type(k.z) == "number" and D.Dist(k, p)
+              if d and d < 60 and (not zd or d < zd) then p.z, zd = k.z, d end
+            end
+          end
+          local f = b and D:Faction(b.id)
+          local side
+          if f then side = f:find(me, 1, true) and "mine" or "theirs" else side = sideOf(p) end
+          -- (Darnassus has two objects 19 yards apart: one row)
+          local twin
+          for _, v in ipairs(C.vaults) do if v.pt.i == p.i and D.Dist(v.pt, p) < 40 then twin = true break end end
+          if side ~= "theirs" and not twin then
+            C.vaults[#C.vaults + 1] = { pt = p, key = key, sure = side == "mine", neutral = f and f:find("A", 1, true) and f:find("H", 1, true) and true or nil }
+          end
+        end
+      end
+    end
+    C.vaultMiss = D.mapMiss > miss0 and (GetTime and GetTime() or 0) or nil
+  end
+  local out = {}
+  for _, v in ipairs(C.vaults) do
+    local near = here and v.pt.i == here.i
+    out[#out + 1] = { key = v.key, name = "Guild Vault", sub = D:ZoneName(v.pt), pt = v.pt, dist = near and D.Dist(here, v.pt) or nil, far = not near or nil,
+      sure = v.sure, tags = { v.neutral and "neutral" or nil }, lines = {} }
   end
   return sortCands(out, here)
 end
@@ -1288,6 +1346,8 @@ function C:Queries()
   list[#list + 1] = q("bank", "Banker", C.ICONS.bank, function(here) return sortCands(npcCands(byService.bank, here), here) end, { kw = "bank banker vault" })
   list[#list + 1] = q("auction", "Auction house", C.ICONS.auction, function(here) return C.FindAuction(here) end,
     { quick = true, kw = "auction house ah auctioneer neutral goblin" })
+  -- (in the list for those in a guild - C.NEED; plain: "bank" typed is the banker first)
+  list[#list + 1] = q("gbank", "Guild bank", C.ICONS.gbank, findVault, { quick = true, plain = true, kw = "guild bank vault gbank guildbank" })
   -- profession trainers: any, and by rank
   local icons = (D.db.spf or {}).ProfessionIcons or {}
   for line, prof in pairs(C.SKILLS) do
@@ -1359,6 +1419,7 @@ C.NEED = {
   ammo = { function() return C.AMMO_CLASS[I.player.class] == true end, "for hunters, warriors and rogues" },
   lockpick = { function() return I.player.class == "ROGUE" end, "for rogues" },
   stable = { function() return I.player.class == "HUNTER" end, "for hunters" },
+  gbank = { function() return not IsInGuild or IsInGuild() and true or false end, "for guild members" },
 }
 -- can this character use the row? (rows without a condition: always)
 function C.Usable(e)
@@ -1408,7 +1469,9 @@ function C:Quick(all)
     -- (the dungeons row, new 2026-12-19: on top until you move it)
     for i, e in ipairs(out) do e._at = pos[C.OrderKey(e)] or (e.id == "dungeons" and 0)
       -- (the reagent row, new 2026-12-23: right under Trade goods until you move it)
-      or (e.id == "reagent" and pos.trade and pos.trade + 0.5) or (1000 + i) end
+      or (e.id == "reagent" and pos.trade and pos.trade + 0.5)
+      -- (the guild bank row, new 2026-12-25: right under Auction house until you move it)
+      or (e.id == "gbank" and pos.auction and pos.auction + 0.5) or (1000 + i) end
     table.sort(out, function(x, y) return x._at < y._at end)
   end
   -- (without the hidden ones: slid away - EyeKneedDB.hidden - or not for this character)
@@ -1612,7 +1675,7 @@ function C:Search(text, limit)
   local hits = {}
   for _, e in ipairs(C:Queries()) do
     local s = score(e.low .. " " .. (e.kw or ""), words, whole)
-    if s then hits[#hits + 1] = { e, s + (e.quick and 6 or 0) + (e.rank and 3 or 0) + (e.prof and 1 or 0) + 2 } end
+    if s then hits[#hits + 1] = { e, s + (e.quick and not e.plain and 6 or 0) + (e.rank and 3 or 0) + (e.prof and 1 or 0) + 2 } end
   end
   if #whole >= 3 then
     if not names then buildNames() end

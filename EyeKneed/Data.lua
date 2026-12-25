@@ -138,6 +138,13 @@ local MAX_POINTS = 40
 local pointCache = {}
 local missed = {}                    -- [key] = how often a map gave no world position (the game not ready yet?): asked again, three times at most
 D.mapMiss = 0
+-- (another loading screen: the maps get another chance)
+I:On("PLAYER_ENTERING_WORLD", function()
+  if not next(missed) then return end
+  for key in pairs(missed) do pointCache[key] = nil end
+  missed = {}
+  if I.Catalog and I.Catalog.ForgetPlaces then I.Catalog.ForgetPlaces() end
+end)
 function D:Points(key)
   local c = pointCache[key]
   if c then return c end
@@ -196,6 +203,29 @@ function D:MailSpots(key)
     local new = true
     for _, q in ipairs(out) do if q.i == p.i and D.Dist(p, q) < 40 then new = false break end end
     if new then out[#out + 1] = { i = p.i, x = p.x, y = p.y, z = p.z } end
+  end
+  return out
+end
+-- where players stood when they saw an object, on the zones' maps: { { i, x, y }, ... }, one spot for all that lie within 40 yards - the
+-- middle-most one, so always a spot somebody really stood on
+function D:SeenSpots(key)
+  local groups = {}
+  for _, p in ipairs(D:Points(key)) do
+    if not CONTINENT[p.m or 0] then
+      local g
+      for _, x in ipairs(groups) do if x[1].i == p.i and D.Dist(x[1], p) < 40 then g = x break end end
+      if g then g[#g + 1] = p else groups[#groups + 1] = { p } end
+    end
+  end
+  local out = {}
+  for _, g in ipairs(groups) do
+    local best, bs
+    for _, p in ipairs(g) do
+      local s = 0
+      for _, o in ipairs(g) do s = s + D.Dist(p, o) end
+      if not bs or s < bs then best, bs = p, s end
+    end
+    out[#out + 1] = { i = best.i, x = best.x, y = best.y, m = best.m, mx = best.mx, my = best.my }
   end
   return out
 end
