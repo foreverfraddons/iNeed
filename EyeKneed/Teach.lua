@@ -31,7 +31,7 @@ local function spellLink(id, name)
 end
 local function itemLink(id)
   local row = D.db and D.db.item and D.db.item[id]
-  local _, l = try(GetItemInfo, id)
+  local _, l = try(I.ItemInfo, id)
   if type(l) == "string" and l ~= "" and clean(l) then return l end
   return ("|cff%s|Hitem:%d::::::::|h[%s]|h|r"):format(QUALITY[row and row[2] or 1] or QUALITY[1], id, row and row[1] or ("Item " .. id))
 end
@@ -414,7 +414,7 @@ function TE:ShowStock(c)
   local ok, limited = {}, {}
   for _, item in ipairs(I.Catalog.StockOf(c.id) or {}) do
     local row = DB.item and DB.item[item]
-    local name = (row and row[1]) or try(GetItemInfo, item) or ("Item " .. item)
+    local name = (row and row[1]) or try(I.ItemInfo, item) or ("Item " .. item)
     local v, l = x[item] or {}, lim[item]
     local e = { item = item, name = name, tip = itemTip, link = itemLink(item),
       icon = try(C_Item and C_Item.GetItemIconByID, item) or (row and row[8] and row[8] ~= 0 and row[8]) or QUESTION,

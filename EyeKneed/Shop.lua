@@ -101,7 +101,7 @@ end
 function S.NameOf(e)
   local base = I.Catalog.ItemName(e.item)
   if not e.suffix then return base end
-  local full = GetItemInfo and GetItemInfo(S.VersionLink(e.item, e.suffix))
+  local full = I.ItemInfo(S.VersionLink(e.item, e.suffix))
   if type(full) == "string" and not I.Secret(full) and full ~= base then return full end
   return e.name or base
 end
@@ -438,7 +438,7 @@ local NOTES = {
 }
 local function itemLink(e)
   local plain = S.VersionLink(e.item, e.suffix)
-  local _, link = GetItemInfo and GetItemInfo(e.suffix and plain or e.item)
+  local _, link = I.ItemInfo(e.suffix and plain or e.item)
   if type(link) == "string" and not I.Secret(link) then return link end
   return plain
 end

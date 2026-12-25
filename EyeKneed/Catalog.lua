@@ -1464,7 +1464,7 @@ end
 function C.ItemName(id)
   local row = D:Load() and D.db.item and D.db.item[id]
   if row and row[1] then return row[1] end
-  local n = GetItemInfo and GetItemInfo(id)
+  local n = I.ItemInfo(id)
   return (type(n) == "string" and not I.Secret(n)) and n or ("Item " .. tostring(id))
 end
 -- is the item sold by a vendor that's really there (a spawn or map spot, not left out by C.Gone)?
@@ -1519,8 +1519,8 @@ function C.CanAuction(id)
   local full = _G.ForeverDBFull and _G.ForeverDBFull.iinfo
   local info = full and full[id]
   local bond = type(info) == "table" and tonumber(info[1]) or nil
-  if not bond and GetItemInfo then
-    local ok, _, _, _, _, _, _, _, _, _, _, _, _, _, b = pcall(GetItemInfo, id)
+  if not bond then
+    local ok, _, _, _, _, _, _, _, _, _, _, _, _, _, b = pcall(I.ItemInfo, id)
     if ok and type(b) == "number" and not I.Secret(b) then bond = b end
   end
   return not (bond == 1 or bond == 4)

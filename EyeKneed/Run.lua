@@ -36,12 +36,12 @@ local function itemName(id) return C.ItemName and C.ItemName(id) or tostring(id)
 local function quality(id)
   local it = D.db.item and D.db.item[id]
   local q = it and it[2]
-  if q == nil and GetItemInfo then local ok, _, _, qq = pcall(GetItemInfo, id); if ok and type(qq) == "number" then q = qq end end
+  if q == nil then local ok, _, _, qq = pcall(I.ItemInfo, id); if ok and type(qq) == "number" then q = qq end end
   return q
 end
 local function sellPrice(id)
-  if GetItemInfo then
-    local ok, _, _, _, _, _, _, _, _, _, _, price = pcall(GetItemInfo, id)
+  do
+    local ok, _, _, _, _, _, _, _, _, _, _, price = pcall(I.ItemInfo, id)
     if ok and type(price) == "number" and not I.Secret(price) and price > 0 then return price end
   end
   local p = D.db.iprice and D.db.iprice[id]

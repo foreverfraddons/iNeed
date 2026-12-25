@@ -6,8 +6,14 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.55"
-I.REV = 74
+I.REV = 75
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
+
+-- an item's name, link, ... (WoW Forever has it in C_Item only: the old global is gone)
+function I.ItemInfo(item)
+  local f = C_Item and C_Item.GetItemInfo or GetItemInfo
+  if f and item then return f(item) end
+end
 
 -- WoW 12 "secret" values (GUIDs / names in some situations): never touch them as strings
 function I.Secret(v) return v ~= nil and issecretvalue ~= nil and issecretvalue(v) or false end

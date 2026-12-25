@@ -29,6 +29,8 @@ local win, sel, dirty, mark
 local live, spent = {}, 0          -- prices seen since the scan by a look of our own ([key] = copper / false: none left); spent this visit
 local data = { rows = {}, by = {} }
 local msg, msgCol
+local preview                      -- the row you clicked: tried on, not on the list
+local seen = {}                    -- [key] = the row an item was last shown with, this visit
 local function Q() return type(Questicus) == "table" and Questicus or nil end
 local function ready()
   local q = Q()
@@ -37,6 +39,15 @@ local function ready()
 end
 local function key(id, suffix) return id .. ":" .. (suffix or 0) end
 local function coin(c) return I.Money(c) end
+-- the same in letters: narrow enough for a button (coins with their pictures were cut off, user 2026-12-24)
+local function short(c, rough)
+  local g, s, k = floor(c / 10000), floor(c / 100) % 100, c % 100
+  local t = {}
+  if g > 0 then t[#t + 1] = "|cffffd700" .. g .. "g|r" end
+  if s > 0 then t[#t + 1] = "|cffd8d8d8" .. s .. "s|r" end
+  if k > 0 and not (rough and (g > 0 or s > 0)) then t[#t + 1] = "|cffe09a60" .. k .. "c|r" end
+  return #t > 0 and table.concat(t, " ") or "0c"
+end
 local function plus(q, v) local f = q.Gear.Num; return f and f(v, true) or ("%+.1f"):format(v) end
 
 -- ------------------------------------------------------------------ what you bought here and don't wear yet
@@ -71,8 +82,10 @@ local function add(out, q, slot, id, suffix, gain, score, need, stats)
   local base = q.GearGuide.Name(id) or I.Catalog.ItemName(id)
   local full = suffix and q.GearLevel.FullName({ id = id, suffix = suffix }, base) or nil
   if full == base then full = nil end
-  out[#out + 1] = { k = k, id = id, suffix = suffix, slot = slot, gain = gain, score = score or gain, need = need or 0, price = p, stats = stats, base = base,
+  local row = { k = k, id = id, suffix = suffix, slot = slot, gain = gain, score = score or gain, need = need or 0, price = p, stats = stats, base = base,
     of = suffix and (q.GearLevel.SuffixName(id, suffix)) or nil, name = full or base }
+  seen[k] = row
+  out[#out + 1] = row
 end
 -- a slot's upgrades up for sale, for levels lo to hi, best first; 2nd: still loading; 3rd: names of versions that are up but no better
 local sufs, sufsFor = {}, nil      -- (every version of an item, scored: worked out once a scan, spec and set of gear)
@@ -204,10 +217,187 @@ local function notYet(q)
   end
 end
 
--- ------------------------------------------------------------------ buying: look, ask, buy
-local box                          -- { step = "look" / "ask" / "buy" / "say", row, offer, text }
+-- ------------------------------------------------------------------ trying on (user 2026-12-24: "Click and items should preview it on the
+-- character ... plus sign added next to buy to add it to the list and keep it displayed on the character ... it collectively shows the
+-- stat changes of everything selected, if you want to buy an item you should have to press buy")
+-- What is kept on are the entries of the shopping list with `wear` (Questicus' slot): off the list = off the character.
 local paint, soon
 local function say(text, bad) msg, msgCol = text, bad and { 1, 0.6, 0.45 } or GREEN; soon() end
+local function entryOf(id, suffix) for _, e in ipairs(S.List()) do if e.item == id and e.suffix == suffix then return e end end end
+local function kept(row) local e = entryOf(row.id, row.suffix); return e and e.wear and e or nil end
+local function twoHander(link) return link and select(9, I.ItemInfo(link)) == "INVTYPE_2HWEAPON" end
+-- what can't stay on beside a new one: { entry, ... }
+local function against(slot, id, suffix)
+  local same, out = {}, {}
+  for _, e in ipairs(S.List()) do
+    if e.wear and not (e.item == id and e.suffix == suffix) then
+      if e.wear == slot then same[#same + 1] = e
+      elseif slot == "twohand" and (e.wear == "onehand" or e.wear == "offhand") or e.wear == "twohand" and (slot == "onehand" or slot == "offhand")
+        or slot == "relic" and e.wear == "ranged" or slot == "ranged" and e.wear == "relic" then out[#out + 1] = e end
+    end
+  end
+  for i = 1, #same - #(INVS[slot] or {}) + 1 do out[#out + 1] = same[i] end
+  return out
+end
+-- off the character; off the list too when it is only there because of the plus (true then)
+local function drop(e)
+  e.wear = nil
+  -- (one more of something bought before: no more of it)
+  if e.again and not S.Done(e) and (e.got or 0) > 0 then e.want = e.got end
+  e.again = nil
+  if e.plus and (e.want or 1) <= 1 and not S.Done(e) then S.Remove(e) return true end
+  e.plus = nil
+  I:Fire("IN_SHOP_CHANGED")
+end
+local function wear(e, slot)
+  local names = {}
+  for _, o in ipairs(against(slot, e.item, e.suffix)) do names[#names + 1] = S.NameOf(o); if not drop(o) then names.stay = true end end
+  e.wear = slot
+  I:Fire("IN_SHOP_CHANGED")
+  return names
+end
+-- a click on a row: on you, or off again
+function U.Try(row) preview = not (preview and preview.k == row.k) and row or nil; msg = nil; soon() end
+-- its plus / minus
+function U.Pick(row)
+  local e = kept(row)
+  if preview and preview.k == row.k then preview = nil end
+  if e then say((drop(e) and "Off your list: %s." or "Off your character, still on your shopping list: %s."):format(row.name)) return end
+  e = entryOf(row.id, row.suffix)
+  if not e then e = S.Add(row.id, 1, true, row.suffix, row.name); e.plus = true
+  elseif S.Done(e) then e.want, e.again = (e.got or 0) + 1, true end          -- (one bought before: another one)
+  local off = wear(e, row.slot)
+  say(#off > 0 and ("On your list: %s, instead of %s."):format(row.name, table.concat(off, " and ") .. (off.stay and " (still on the list, not on you)" or "")) or ("On your list: %s."):format(row.name))
+end
+-- what you would wear -> { [inv] = { id, suffix, slot, k, name, entry } or false (nothing: the weapon in the other hand takes both) }: the
+-- list's things, then the one you try on
+local function outfit(q)
+  local fit, GG = {}, q.GearGuide
+  local function put(it)
+    local invs = INVS[it.slot]
+    if not invs then return end
+    local at = invs[1]
+    if #invs == 2 then
+      -- (two rings: a free finger before one with a ring from the list, the weaker ring you wear first)
+      local best
+      for _, inv in ipairs(invs) do
+        local ok, sc = pcall(q.Gear.WornScore, inv, GG.Role())
+        sc = GG.WornAt(inv) and (ok and tonumber(sc) or 0) or -1
+        if fit[inv] then sc = sc + 1e6 end
+        if not best or sc < best then best, at = sc, inv end
+      end
+    end
+    fit[at] = it
+    if it.slot == "twohand" then fit[17] = false
+    elseif at == 17 then
+      local main = fit[16]
+      if main and main.slot == "twohand" or main == nil and twoHander((select(2, GG.WornAt(16)))) then fit[16] = false end
+    elseif at == 16 and fit[17] == false then fit[17] = nil end
+  end
+  for _, e in ipairs(S.List()) do
+    if e.wear then
+      local ok, worn = pcall(q.GearLevel.IsWorn, e.item, e.suffix)
+      -- (bought and put on: it is what you wear now, and stays gone when you change it later)
+      if S.Done(e) and ok and worn then e.wear = nil else put({ id = e.item, suffix = e.suffix, slot = e.wear, k = key(e.item, e.suffix), name = S.NameOf(e), entry = e }) end
+    end
+  end
+  if preview and not kept(preview) then put({ id = preview.id, suffix = preview.suffix, slot = preview.slot, k = preview.k, name = preview.name }) end
+  return fit
+end
+-- the stats of an item, in Questicus' keys; nil: the game hasn't loaded it
+local statsOf = {}
+local function itemStats(q, id, suffix)
+  local k = key(id, suffix)
+  if statsOf[k] then return statsOf[k] end
+  local link = S.VersionLink(id, suffix)
+  if not I.ItemInfo(link) then
+    if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+    return nil
+  end
+  local out = {}
+  for st, v in pairs(q.Gear.Inner.stats(link)) do out[st] = v end
+  -- (a version whose enchantment the game leaves out: from Questicus' list)
+  local GV = q.GearLevel
+  local ok, e = pcall(GV.Item, id)
+  if suffix and GV.With and ok and e and e.p then
+    local base = q.Gear.Inner.stats(S.VersionLink(id))
+    for st, v in pairs(GV.With({ base = {}, p = e.p }, suffix)) do if (out[st] or 0) <= (base[st] or 0) then out[st] = (base[st] or 0) + v end end
+  end
+  statsOf[k] = out
+  return out
+end
+local WORN = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 }
+local STAT = { STR = 1, AGI = 2, STA = 3, INT = 4, SPI = 5 }
+-- what the game's own character page says; nil: a stat it doesn't have, or that nobody can read (what your gear gives is shown then)
+local function real(q, k)
+  local function sum(f, ...) if f then local a, b, c = f(...); return a + (b or 0) + (c or 0) end end
+  local kind = q.GearWeights and q.GearWeights.Kind and q.GearWeights.Kind(q.player.class, q.GearGuide.Role())
+  local ok, v = pcall(function()
+    if STAT[k] then return UnitStat and (select(2, UnitStat("player", STAT[k])))
+    elseif k == "ARMOR" then return UnitArmor and (select(2, UnitArmor("player")))
+    elseif k == "AP" then return sum(UnitAttackPower, "player")
+    elseif k == "RAP" then return sum(UnitRangedAttackPower, "player")
+    elseif k == "CRIT" then
+      if kind == "caster" or kind == "heal" then return GetSpellCritChance and GetSpellCritChance(2) end
+      return kind == "ranged" and GetRangedCritChance and GetRangedCritChance() or GetCritChance and GetCritChance()
+    elseif k == "DODGE" then return GetDodgeChance and GetDodgeChance()
+    elseif k == "PARRY" then return GetParryChance and GetParryChance()
+    elseif k == "BLOCKPCT" then return GetBlockChance and GetBlockChance() end
+  end)
+  if ok and type(v) == "number" and not I.Secret(v) then return v end
+end
+local SHORT = { RAP = "Ranged power", DPS = "Weapon", RDPS = "Ranged", ODPS = "Off hand", SPEN = "Spell pen." }
+-- your stats now and with the outfit -> { { k, now, new, d }, ... }, still loading
+local function compare(q, fit)
+  local G, GS = q.Gear, q.GearSets
+  local loading = false
+  local function sum(with)
+    local t, sets = {}, {}
+    for _, inv in ipairs(WORN) do
+      local it = with and fit[inv]
+      local st, id
+      if it then st, id = itemStats(q, it.id, it.suffix), it.id
+      elseif not with or it == nil then
+        id = q.GearGuide.WornAt(inv)
+        local e = id and G.Inner.wornIn(inv)
+        st = e and e.st
+      end
+      if id and not st then loading = true end
+      for k, v in pairs(st or {}) do
+        if k == "DPS" then k = inv == 17 and "ODPS" or inv == 18 and "RDPS" or "DPS" end
+        if type(v) == "number" then t[k] = (t[k] or 0) + v end
+      end
+      local sid = id and GS and GS.Of and GS.Of(id)
+      if sid then sets[sid] = (sets[sid] or 0) + 1 end
+    end
+    for sid, n in pairs(sets) do
+      for _, b in ipairs(GS.SETS and GS.SETS[sid] and GS.SETS[sid][4] or {}) do if b[1] <= n and not b[3] then for k, v in pairs(b[2]) do t[k] = (t[k] or 0) + v end end end
+    end
+    return t
+  end
+  local a, b = sum(false), sum(true)
+  local rows, done = {}, {}
+  local function row(k)
+    if done[k] then return end
+    done[k] = true
+    local now, d = a[k] or 0, (b[k] or 0) - (a[k] or 0)
+    local v = (now ~= 0 or d ~= 0 or STAT[k] or k == "ARMOR") and real(q, k)
+    if v then now = v end
+    if math.abs(d) < 0.005 then d = 0 end
+    if now ~= 0 or d ~= 0 then rows[#rows + 1] = { k = k, now = now, new = now + d, d = d, gear = not v } end
+  end
+  for _, k in ipairs(G.STAT_ORDER) do row(k) end
+  local rest = {}
+  for k in pairs(G.STAT_NAMES) do if not done[k] and (a[k] or b[k]) then rest[#rest + 1] = k end end
+  table.sort(rest)
+  for _, k in ipairs(rest) do row(k) end
+  return rows, loading
+end
+function U.Compare() local q = ready(); if q then return compare(q, outfit(q)) end end
+function U.Outfit() local q = ready(); return q and outfit(q) or {} end
+
+-- ------------------------------------------------------------------ buying: look, ask, buy
+local box                          -- { step = "look" / "ask" / "buy" / "say", row, offer, text }
 local function close() if O.Busy() then O.Cancel() end box = nil; soon() end
 local function start(row)
   if box or O.Buying() or not row then return end
@@ -240,6 +430,7 @@ local function yes()
       local q = Q()
       mine()[b.row.k] = { slot = b.row.slot, score = b.row.score, role = q and q.GearGuide and q.GearGuide.Role(), t = time and time() or 0 }
       live[b.row.k] = nil
+      if preview and preview.k == b.row.k then preview = nil end
       spent = spent + b.offer.price
       dirty = true
       -- (it may come late, with the question for the same thing open again: never bought twice)
@@ -260,40 +451,55 @@ end
 U.Yes, U.Close = yes, close
 
 -- ------------------------------------------------------------------ drawing
-local function buyText(x) return "Buy " .. coin(x.price) end
-local function slotPick(inv) sel = sel ~= inv and inv or nil; if win and win.page then win.page.scroll:SetVerticalScroll(0) end soon() end
-local function drawSlot(q, c, e, x, y, w, rev)
+local function slotPick(inv) sel = sel ~= inv and inv or nil; if win and win.side then win.side.scroll:SetVerticalScroll(0) end soon() end
+local function drawSlot(q, c, e, x, y, w, h, rev)
   local GG, K = q.GearGuide, q.T.Kit
   local inv = e[2]
   local id, link = GG.WornAt(inv)
-  local on, up = sel == inv, data.by[inv]
+  local on, up, it = sel == inv, data.by[inv], win.fit[inv]
+  if it then id, link = it.id, S.VersionLink(it.id, it.suffix) elseif it == false then id, link = nil, nil end
   local nm, icon, col = e[1], "Interface\\Icons\\" .. ICON[inv], "dim"
   if id then local there; nm, icon, col, there = K.ItemLook(id); if not there then data.loading = true end end
-  c:Card(x, y, w, 42, { flat = not on, sel = on, item = id, link = link, fn = function() slotPick(inv) end, tip = not id and { e[1], "Nothing worn there yet" } or nil })
-  c:Icon(rev and x + w - 38 or x + 4, y + 4, 34, icon, id and col or true, not id and { grey = true, alpha = 0.35 } or nil)
-  local tx, tw = rev and x + w - 46 or x + 46, w - 52
-  c:Text(tx, y + 5, tw, nm, 12, col, { right = rev })
+  if it then nm = it.name end
+  local mail = it and it.entry and S.Done(it.entry)
+  local tip
+  if it then
+    tip = { mail and "Bought: it is in your mailbox." or it.entry and "On your list, not bought yet." or "You are trying it on.",
+      it.entry and not mail and "Right-click: take it off the list" or "Right-click: take it off" }
+  elseif not id then tip = { e[1], it == false and "The weapon in the other hand takes both hands" or "Nothing worn there yet" } end
+  local s = h - 7
+  c:Card(x, y, w, h, { flat = not on, sel = on, item = id, link = link, fn = function() slotPick(inv) end, tip = tip,
+    right = it and function() if it.entry then drop(it.entry) else preview = nil end soon() end or nil })
+  c:Icon(rev and x + w - s - 4 or x + 4, y + 3, s, icon, id and col or true, not id and { grey = true, alpha = 0.35 } or nil)
+  local tx, tw = rev and x + w - s - 12 or x + s + 12, w - s - 18
+  c:Text(tx, y + floor(h / 2) - 14, tw, nm, 12, col, { right = rev })
   local sub, k = id and e[1] or "nothing worn", "dim"
   local wait = 0
-  for _, s in ipairs(SLOTS[inv]) do wait = wait + #waiting(s, GG.Role()) end
-  if up then sub, k = plus(q, up.gain) .. " for " .. coin(up.price), GREEN
+  for _, sl in ipairs(SLOTS[inv]) do wait = wait + #waiting(sl, GG.Role()) end
+  if it then sub, k = mail and "bought, in the mail" or it.entry and "on your list" or "trying it on", "accent"
+  elseif it == false then sub = "off: both hands full"
+  elseif up then sub, k = plus(q, up.gain) .. " for " .. short(up.price, true), GREEN
   elseif wait > 0 and (inv ~= 12 and inv ~= 14 or wait > 1) then sub, k = "bought, in the mail", GREEN end
-  c:Text(tx, y + 22, tw, sub, 12, k, { right = rev })
+  c:Text(tx, y + floor(h / 2) + 1, tw, sub, 12, k, { right = rev })
 end
--- a row with a Buy button; returns its height
-local function drawOffer(q, c, x, x0, y, w, lead)
+-- a row: a click tries it on, + keeps it on and puts it on the list, Buy buys; returns its height
+local function drawOffer(q, c, x, x0, y, w)
   local _, icon, col = q.T.Kit.ItemLook(x.id)
   local stats = sel and x.stats
-  local h = 40 + (x.of and stats and 14 or 0)
-  c:Card(x0 + 5, y, w - 10, h, { flat = not lead, sel = lead, item = x.id, link = x.suffix and S.VersionLink(x.id, x.suffix) or nil, fn = function() start(x) end,
-    tip = { ("%s against what you wear"):format(plus(q, x.gain)), "Click: buy it (it asks first)" } })
-  c:Icon(x0 + 11, y + 5, 30, icon, col)
-  c:Text(x0 + 48, y + 5, w - 138, x.base, 12, col)
-  local ty = y + 21
-  if x.of then c:Text(x0 + 48, ty, w - 138, x.of .. "  |cffffffff" .. plus(q, x.gain) .. "|r", 12, col) else c:Text(x0 + 48, ty, w - 138, plus(q, x.gain) .. "  " .. (NAME[INVS[x.slot][1]] or ""), 12, GREEN) end
-  if stats and h > 40 then c:Text(x0 + 48, y + 37, w - 60, stats, 11, "dim") end
+  local h = 48 + (stats and 14 or 0)
+  local on, tried = kept(x), preview and preview.k == x.k
+  c:Card(x0 + 5, y, w - 10, h, { flat = not tried and not on, sel = tried, line = on and "accent" or nil, item = x.id, link = x.suffix and S.VersionLink(x.id, x.suffix) or nil,
+    fn = function() U.Try(x) end, tip = { ("%s against what you wear"):format(plus(q, x.gain)), on and "On your list: you have it on" or tried and "Click: take it off again" or "Click: try it on" } })
+  c:Icon(x0 + 11, y + 7, 34, icon, col)
+  c:Text(x0 + 52, y + 5, w - 64, x.name, 12, col)
+  if stats then c:Text(x0 + 52, y + 45, w - 64, stats, 11, "dim") end
   local lv = q.player.level or 1
-  c:Button(x0 + w - 10, y + 7, 78, 26, buyText(x), function() start(x) end, { right = true, dim = x.need > lv, tip = x.need > lv and ("For level %d"):format(x.need) or nil })
+  local bw = 88
+  c:Button(x0 + w - 10, y + 21, bw, 22, "Buy " .. short(x.price), function() start(x) end, { right = true, dim = x.need > lv,
+    tip = { "Buy it (it asks first)", coin(x.price), x.need > lv and ("For level %d"):format(x.need) or false } })
+  c:Button(x0 + w - 13 - bw, y + 21, 24, 22, on and "-" or "+", function() U.Pick(x) end, { right = true, sel = on and true or nil,
+    tip = on and "Take it off the list" or "Put it on the list and keep it on" })
+  c:Text(x0 + 52, y + 25, w - 64 - bw - 32, plus(q, x.gain) .. " |cffa6a6a6" .. (NAME[INVS[x.slot][1]] or "") .. "|r", 12, GREEN)
   return h + 2
 end
 local function field(q, c, x, y, label, k, tip)
@@ -350,7 +556,7 @@ local function drawPanel(q, c, x, y, w, least)
     c:Text(x + w - 12, yy, 70, not note and tostring(#list) or "", 13, "text", { right = true })
     yy = yy + 21
     local at = q.ProfGuide.LastScan()
-    local _, h = c:Text(x + 12, yy, w - 24, (at and ("Prices as of %s. "):format(q.ProfGuide.When(at)) or "") .. "Click a slot for everything up for it.", 11, "dim", { wrap = true })
+    local _, h = c:Text(x + 12, yy, w - 24, (at and ("Prices as of %s. "):format(q.ProfGuide.When(at)) or "") .. "Click a slot for all that is up for it.", 11, "dim", { wrap = true })
     yy = yy + h + 8
   end
   local bx = field(q, c, x + 12, yy, "Per item", "gearMax", "Things that cost more aren't suggested.")
@@ -358,12 +564,22 @@ local function drawPanel(q, c, x, y, w, least)
   yy = yy + 28
   c:Button(x + 12, yy, 0, 20, B.Sorting() == "cheap" and "Sort: cheapest first" or "Sort: best first", function() B.Turn(); dirty = true; soon() end, { sel = B.Sorting() == "cheap" })
   yy = yy + 26
-  win.lead = not note and list[1] or nil
+  -- (the big button: what you try on, else the first thing on your list, else the best one)
+  local lead = not note and list[1] or nil
+  if not note then
+    for i = #S.List(), 1, -1 do
+      local e = S.List()[i]
+      local row = e.wear and not S.Done(e) and seen[key(e.item, e.suffix)]
+      if row and live[row.k] ~= false then lead = row end
+    end
+    if preview and seen[preview.k] and live[preview.k] ~= false then lead = seen[preview.k] end
+  end
+  win.lead = lead
   if note or #list == 0 then
     local _, h = c:Text(x + 12, yy, w - 24, note or data.loading and "Loading items..." or sel and "Nothing better is up for sale for this slot." or "Nothing better than what you wear is up for sale right now.", 12, "dim", { wrap = true })
     yy = yy + h + 8
   else
-    for i = 1, min(#list, 20) do yy = yy + drawOffer(q, c, list[i], x, yy, w, i == 1) end
+    for i = 1, min(#list, 20) do yy = yy + drawOffer(q, c, list[i], x, yy, w) end
   end
   if not note and not sel and #list > 0 then
     c:Text(x + 12, yy + 6, w - 24, "Together: " .. coin(data.sum), 12, "gold"); yy = yy + 24
@@ -394,16 +610,58 @@ local function drawModel(q, c, x, y, w, h)
   m:SetPoint("TOPLEFT", c.body, "TOPLEFT", x + 2, -y - 2)
   m:SetSize(w - 4, h - 4)
   if not m:IsShown() then m:Show() end
-  -- (you, with the first thing of the list on)
-  local try = win.lead
-  local k = { try and try.k or "" }
-  for s = 1, 19 do local ok, id = pcall(GetInventoryItemID or function() end, "player", s); k[#k + 1] = ok and not I.Secret(id) and tostring(id) or "" end
+  -- (you, with what is on the list and what you try on)
+  local gear, k = {}, {}
+  for inv = 1, 19 do local ok, id = pcall(GetInventoryItemID or function() end, "player", inv); gear[inv] = ok and not I.Secret(id) and tostring(id) or "" end
+  gear = table.concat(gear, "/")
+  for _, inv in ipairs(WORN) do local it = win.fit[inv]; k[#k + 1] = it and it.k .. (I.ItemInfo(S.VersionLink(it.id, it.suffix)) and "" or "?") or it == false and "-" or "" end
   k = table.concat(k, "/")
-  if m.key ~= k then
-    m.key = k
-    pcall(m.SetUnit, m, "player")
-    if try and m.TryOn then pcall(m.TryOn, m, S.VersionLink(try.id, try.suffix)) end
+  if k:find("?", 1, true) then data.loading = true end
+  if m.key == k and m.gear == gear then return end
+  -- (back to what you wear, then the rest over it: without loading the model again where the game can)
+  if m.gear ~= gear or not m.key or not (m.Dress and pcall(m.Dress, m)) then pcall(m.SetUnit, m, "player") end
+  m.key, m.gear = k, gear
+  if not m.TryOn then return end
+  for _, inv in ipairs(WORN) do
+    local it = win.fit[inv]
+    if it then
+      local link = S.VersionLink(it.id, it.suffix)
+      -- (a weapon for the off hand has to be told so)
+      local loc = inv == 17 and select(9, I.ItemInfo(link))
+      if loc == "INVTYPE_WEAPON" or loc == "INVTYPE_WEAPONOFFHAND" then pcall(m.TryOn, m, link, "SECONDARYHANDSLOT") else pcall(m.TryOn, m, link) end
+    elseif it == false and m.UndressSlot then pcall(m.UndressSlot, m, inv) end
   end
+end
+-- your stats, always in sight under you: how they are, and what the outfit makes of them
+local ROOM = 12
+local function drawStats(q, c, w, h)
+  local n, tried = 0, nil
+  for _, inv in ipairs(WORN) do local it = win.fit[inv]; if it and it.entry then n = n + 1 elseif it then tried = it end end
+  local head = n > 0 and ("with %d %s from your list"):format(n, n == 1 and "thing" or "things") or nil
+  if tried then head = (head and head .. " and " or "with ") .. tried.name end
+  local rows, loading = compare(q, win.fit)
+  if loading then data.loading = true end
+  -- (all of them in the tooltip; twelve have room: the ones that change first, in their usual order)
+  local G = q.Gear
+  local function text(r, full)
+    return "|cffa6a6a6" .. tostring(not full and SHORT[r.k] or q.L[G.STAT_NAMES[r.k] or r.k]) .. (full and r.gear and " (gear)" or "") .. "|r |cffffffff" .. G.StatText(r.k, r.new) .. "|r"
+      .. (r.d ~= 0 and (r.d > 0 and " |cff40ff59" or " |cffff6152") .. G.StatText(r.k, r.d, true) .. "|r" or "")
+  end
+  local tip, change = { "Your stats " .. (head or "as you are now") }, 0
+  for _, r in ipairs(rows) do tip[#tip + 1] = text(r, true); if r.d ~= 0 then change = change + 1 end end
+  tip[#tip + 1] = "(gear): what your items give. The change counts what the items and sets say; what your class makes of it (health from Stamina, attack power from Strength) comes on top."
+  c:Card(0, 0, w, h - 17, { tip = tip })
+  c:Text(10, 7, w - 20, "Your stats " .. (head and "|cffffffff" .. head .. "|r" or "|cffa6a6a6as you are now|r") .. (loading and "  |cffa6a6a6(loading)|r" or ""), 12, "accent")
+  local plain, i = max(0, ROOM - change), 0
+  local cw = floor((w - 20) / 3)
+  for _, r in ipairs(rows) do
+    if i < ROOM and (r.d ~= 0 or plain > 0) then
+      if r.d == 0 then plain = plain - 1 end
+      c:Text(10 + (i % 3) * cw, 24 + floor(i / 3) * 14, cw - 6, text(r), 11, "text")
+      i = i + 1
+    end
+  end
+  c:Text(0, h - 13, w, msg or "Click a thing: try it on. + : keep it on, onto your list. Only Buy buys, and it asks first.", 11, msg and msgCol or "dim")
 end
 local function drawPick(q, c, w)
   local G, GG = q.Gear, q.GearGuide
@@ -419,20 +677,17 @@ local function drawPick(q, c, w)
   return y
 end
 local function drawPage(q, c, w)
-  if win.picking or not q.Gear.SpecPicked() then return drawPick(q, c, w) end
-  local SH, colW, detW = 44, 166, 266
-  local midX, midW = colW + 6, w - 2 * (colW + 6) - detW - 12
-  local mh = 9 * SH - 2
-  local h1 = drawPanel(q, c, w - detW, 0, detW, mh)
-  for i, e in ipairs(LEFT) do drawSlot(q, c, e, 0, (i - 1) * SH, colW, false) end
-  for i, e in ipairs(RIGHT) do drawSlot(q, c, e, midX + midW + 6, (i - 1) * SH, colW, true) end
-  drawModel(q, c, midX, 0, midW, mh)
-  local h2 = 9 * SH + 6
+  local SH, colW = 37, 166
+  local midX, midW = colW + 4, w - 2 * (colW + 4)
+  for i, e in ipairs(LEFT) do drawSlot(q, c, e, 0, (i - 1) * SH, colW, SH - 1, false) end
+  for i, e in ipairs(RIGHT) do drawSlot(q, c, e, midX + midW + 4, (i - 1) * SH, colW, SH - 1, true) end
+  drawModel(q, c, midX, 0, midW, 9 * SH - 1)
+  local h = 9 * SH + 5
   if q.GearLevel.On() and q.Hub and q.Hub.Gauge then
-    local ok, gh = pcall(q.Hub.Gauge, c, 0, h2, w - detW - 12)
-    if ok and type(gh) == "number" then h2 = h2 + gh end
+    local ok, gh = pcall(q.Hub.Gauge, c, 0, h, w)
+    if ok and type(gh) == "number" then h = h + gh end
   end
-  return max(h1, h2) + 8
+  return h + 4
 end
 -- "are you sure?" over the page
 local function drawAsk(q)
@@ -445,7 +700,7 @@ local function drawAsk(q)
   c:Icon(16, 16, 40, icon, col)
   c:Text(68, 16, w - 84, x.base, 14, col)
   -- (what the offer's own link says it is)
-  local real = b.offer and b.offer.link and GetItemInfo and GetItemInfo(b.offer.link)
+  local real = b.offer and b.offer.link and I.ItemInfo(b.offer.link)
   local second = type(real) == "string" and not I.Secret(real) and real ~= x.base and (real:find(x.base, 1, true) == 1 and real:sub(#x.base + 2) or real) or x.of
   c:Text(68, 36, w - 84, second or NAME[INVS[x.slot][1]], 13, second and col or "dim")
   local y = 68
@@ -472,7 +727,7 @@ end
 local function note(text)
   win.plain:SetText(text or "")
   win.plain:SetShown(text ~= nil)
-  for _, k in ipairs({ "headF", "pageF", "footF" }) do if win[k] then win[k]:SetShown(text == nil) end end
+  for _, k in ipairs({ "headF", "pageF", "sideF", "statF", "footF" }) do if win[k] then win[k]:SetShown(text == nil) end end
   if text and win.ask then win.ask:Hide() end
 end
 local function boards(q)
@@ -481,10 +736,19 @@ local function boards(q)
   local W = win:GetWidth() or 788
   win.headF = CreateFrame("Frame", nil, win); win.headF:SetPoint("TOPLEFT", 60, 32); win.headF:SetSize(W - 72, 28)
   win.head = Kit.New(win.headF, W - 72); win.head.scroll:SetAllPoints()
-  win.footF = CreateFrame("Frame", nil, win); win.footF:SetPoint("BOTTOMLEFT", 10, 5); win.footF:SetSize(W - 20, 28)
-  win.foot = Kit.New(win.footF, W - 20); win.foot.scroll:SetAllPoints()
-  win.pageF = CreateFrame("Frame", nil, win); win.pageF:SetPoint("TOPLEFT", 10, -10); win.pageF:SetPoint("BOTTOMRIGHT", -12, 38)
-  win.page = Kit.New(win.pageF, W - 22); win.page.scroll:SetAllPoints()
+  -- on the left you (it scrolls) with your stats under it (they stay), on the right what's for sale (it scrolls by itself) with the button
+  local R, H = 266, win:GetHeight() or 446
+  local L = W - R - 36
+  win.statH = 98
+  local function board(name, w, h, ...)
+    local f = CreateFrame("Frame", nil, win); f:SetPoint(...); f:SetSize(w, h)
+    local c = Kit.New(f, w); c.scroll:SetAllPoints()
+    win[name .. "F"], win[name] = f, c
+  end
+  board("page", L, H - 18 - win.statH, "TOPLEFT", 10, -8)
+  board("stat", L, win.statH, "BOTTOMLEFT", 10, 4)
+  board("side", R, H - 46, "TOPRIGHT", -12, -8)
+  board("foot", R, 28, "BOTTOMRIGHT", -12, 5)
   win.ask = CreateFrame("Frame", nil, win); win.ask:SetAllPoints(); win.ask:SetFrameLevel((win:GetFrameLevel() or 1) + 60)
   win.ask:EnableMouse(true); win.ask:EnableMouseWheel(true); win.ask:SetScript("OnMouseWheel", function() end)
   local d = win.ask:CreateTexture(nil, "BACKGROUND"); d:SetAllPoints(); d:SetColorTexture(0, 0, 0, 0.7)
@@ -511,7 +775,7 @@ function paint()
     local picked = q.Gear.SpecPicked()
     local s = state(q)
     if picked and (dirty or s ~= mark) and not (box and mark) then
-      if s:match("^[^/]*/[^/]*") ~= (mark or ""):match("^[^/]*/[^/]*") then live = {} end      -- (a new scan knows better)
+      if s:match("^[^/]*/[^/]*") ~= (mark or ""):match("^[^/]*/[^/]*") then live, seen = {}, {} end      -- (a new scan knows better)
       dirty, mark = false, s
       data = gather(q)
       win.tries = data.loading and (win.tries or 0) + 1 or 0
@@ -528,15 +792,23 @@ function paint()
     h:Finish(28)
     win.lead = nil
     win.drawn = false
-    win.page:Begin()
-    win.page:Finish(drawPage(q, win.page, win.page.w))
+    win.fit = outfit(q)
+    win.page:Begin(); win.side:Begin(); win.stat:Begin()
+    if win.picking or not picked then win.page:Finish(drawPick(q, win.page, win.page.w)); win.side:Finish(1); win.stat:Finish(1)
+    else
+      win.side:Finish(drawPanel(q, win.side, 0, 0, win.side.w, (win.sideF:GetHeight() or 400) - 2))
+      win.page:Finish(drawPage(q, win.page, win.page.w))
+      drawStats(q, win.stat, win.stat.w, win.statH)
+      win.stat:Finish(win.statH)
+    end
     if win.model and not win.drawn then win.model:Hide() end
+    -- (something still on its way from the game: looked at again)
+    win.late = data.loading and (win.late or 0) + 1 or 0
+    if data.loading and win.late < 15 then I.Throttle("upgradesLate", 1, function() data.loading = false; dirty = true; soon() end) end
     local f = win.foot
     f:Begin()
-    local fw = f.w
-    f:Text(0, 7, fw - 290, msg or "It asks before it buys, and buys exactly the version shown.", 12, msg and msgCol or "dim")
     local x = win.lead
-    if x then f:Button(fw, 0, 270, 28, ("Buy %s, %s"):format(x.base, coin(x.price)), function() start(x) end, { right = true, sel = true, tip = x.name }) end
+    if x then f:Button(f.w, 0, f.w, 28, ("Buy %s, %s"):format(x.name, short(x.price)), function() start(x) end, { right = true, sel = true, tip = { x.name, coin(x.price) } }) end
     f:Finish(28)
     drawAsk(q)
   end)
@@ -572,7 +844,7 @@ local function build(ah)
   win.plain:SetWordWrap(true)
   win.plain:Hide()
   win:SetScript("OnShow", function() S.AH.want = nil; S.AH.moving = (S.AH.moving or 0) + 1; dirty, msg = true, nil; paint() end)
-  win:SetScript("OnHide", function() if box then close() end if GameTooltip then GameTooltip:Hide() end end)
+  win:SetScript("OnHide", function() preview = nil; if box then close() end if GameTooltip then GameTooltip:Hide() end end)
   local acc = 0
   win:SetScript("OnUpdate", function(_, el)
     acc = acc + el
@@ -621,6 +893,14 @@ I:On("AUCTION_HOUSE_SHOW", function()
 end)
 I:On("AUCTION_HOUSE_CLOSED", function() box = nil; if win and win.ask then win.ask:Hide() end if win then win:Hide() end end)
 for _, e in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED", "PLAYER_LEVEL_UP" }) do I:On(e, function() if U.IsShown() then I.Throttle("upgradesBags", 1, function() dirty = true; soon() end) end end) end
+I:On("IN_SHOP_CHANGED", function() soon() end)
+-- (put on what you bought, wherever you are: it isn't tried on any more)
+I:On("PLAYER_EQUIPMENT_CHANGED", function()
+  local q = ready()
+  if q and I.char then for _, e in ipairs(S.List()) do
+    if e.wear and S.Done(e) then local ok, worn = pcall(q.GearLevel.IsWorn, e.item, e.suffix); if ok and worn then e.wear = nil end end
+  end end
+end)
 I:On("GET_ITEM_INFO_RECEIVED", function() if U.IsShown() and data.loading then I.Throttle("upgradesItems", 0.7, function() dirty = true; soon() end) end end)
 
 -- ------------------------------------------------------------------ Questicus puts an item on the shopping list: with its version
@@ -633,7 +913,14 @@ local function hookGo()
   hooked = true
   local go = GV.Go
   GV.Go = function(x, ...)
-    if type(x) ~= "table" or x.kind ~= "a" or not x.suffix then return go(x, ...) end
+    if type(x) ~= "table" or x.kind ~= "a" then return go(x, ...) end
+    -- (an upgrade put on the list in Questicus is on your character in the Upgrades tab, too)
+    local function keep(e) if e and x.slot and INVS[x.slot] then wear(e, x.slot) end end
+    if not x.suffix then
+      local what = go(x, ...)
+      if what == "shop" then keep(entryOf(x.id, nil)) end
+      return what
+    end
     local before = {}
     for _, e in ipairs(S.List()) do if e.item == x.id then before[e] = e.want or 1 end end
     local what = go(x, ...)
@@ -650,6 +937,7 @@ local function hookGo()
     if e then if S.Done(e) then e.want = (e.got or 0) + 1 end
     elseif any then any.suffix, any.name = x.suffix, name
     else S.Add(x.id, 1, true, x.suffix, name) end
+    keep(entryOf(x.id, x.suffix))
     I:Fire("IN_SHOP_CHANGED")
     return what
   end
