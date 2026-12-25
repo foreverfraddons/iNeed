@@ -22,23 +22,33 @@ local function look() return I.db.look end
 local function listSize()
   local rows, rowH, w = 7, 50, 340
   if I.Menu and I.Menu.Measures then rows, rowH, w = I.Menu.Measures() end
-  return w, 40 + rows * rowH + 30
+  return w, (I.Menu.BarOn() and I.db.button.shown and 8 or 40) + rows * rowH + 30
 end
 local ELEMS = {
   { key = "button", label = "Button", w = 46, h = 46, point = "CENTER", x = 320, y = -140, min = 0.6, max = 2.5,
     get = function() return I.db.button.at end, set = function(v) I.db.button.at = v end,
     scale = function() return I.db.button.scale or 1 end, setScale = function(s) I.db.button.scale = s end,
-    frame = function() return _G.EyeKneedButton end, preview = true },
+    frame = function() return _G.EyeKneedButton end, preview = true,
+    hidden = function() return I.Menu.BarOn() end },
   { key = "menu", label = "List", point = "CENTER", x = 0, y = 80, min = 0.6, max = 1.8,
     size = listSize,
-    get = function() return look().menuAt end, set = function(v) look().menuAt = v end,
+    get = function() return I.Menu.ListSpot() end, set = function(v) I.Menu.SetListSpot(v) end,
     scale = function() return look().menuScale or 1 end, setScale = function(s) look().menuScale = s end,
     frame = function() return _G.EyeKneedMenu end, preview = true,
-    note = "Right-click: back to opening at the button" },
+    note = "Right-click: back to opening at the button / search bar" },
   { key = "win", label = "Detail window", w = 400, h = 438, point = "CENTER", x = 0, y = 40, min = 0.6, max = 1.6,
     get = function() return look().winAt end, set = function(v) look().winAt = v end,
     scale = function() return look().winScale or 1 end, setScale = function(s) look().winScale = s end,
     frame = function() return _G.EyeKneedTeach end },
+  -- (the search bar in the button's place: its grip sets the width too)
+  { key = "bar", label = "Search bar", point = "CENTER", x = 0, y = -180, min = 0.6, max = 2.5,
+    size = function() return I.Menu.BarSize() end,
+    get = function() return I.db.bar.at end, set = function(v) I.db.bar.at = v end,
+    scale = function() return I.db.bar.scale or 1 end, setScale = function(s) I.db.bar.scale = s end,
+    resize = function(left, top, w, h) I.Menu:BarResize(left, top, w, h) end,
+    reset = function() I.db.bar.w = 340 end,
+    frame = function() return _G.EyeKneedBar end, preview = true,
+    hidden = function() return not I.Menu.BarOn() end },
 }
 L.ELEMS = ELEMS
 
@@ -135,14 +145,17 @@ local function placeMover(m)
   local at = e.get()
   if not at and e.key == "menu" then
     -- (the list opens at the button until you give it a spot of its own: shown hanging under it)
-    local b = movers.button
+    local b = movers[I.Menu.BarOn() and "bar" or "button"]
     m:ClearAllPoints()
-    if b then
+    if b and I.Menu.BarOn() and b:GetLeft() then
+      I.Menu.HangOnBar(m, b)
+    elseif b then
       local s = b:GetEffectiveScale() / m:GetEffectiveScale()
       m:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (b:GetLeft() or 0) * s, ((b:GetBottom() or 0) - 6) * s)
     else
       m:SetPoint("CENTER", UIParent, "CENTER", e.x, e.y)
     end
+    m.free:SetText("opens at the " .. (I.Menu.BarOn() and "search bar" or "button") .. " - drag to give it its own spot")
     m.free:Show()
     return
   end
@@ -165,7 +178,7 @@ local function storeSpot(m)
   placeMover(m)
   applyTo(e)
   -- (the list's box hangs on the button's: follow it)
-  if e.key == "button" and movers.menu and not ELEMS[2].get() then placeMover(movers.menu) end
+  if (e.key == "button" or e.key == "bar") and movers.menu and not ELEMS[2].get() then placeMover(movers.menu) end
 end
 local function makeMover(e)
   local m = CreateFrame("Button", "EyeKneedMover_" .. e.key, UIParent)
@@ -200,7 +213,6 @@ local function makeMover(e)
   m.free:SetFont(T.FONT, 10, "OUTLINE")
   m.free:SetPoint("BOTTOM", 0, 8)
   m.free:SetTextColor(0.8, 0.8, 0.8)
-  m.free:SetText("opens at the button - drag to give it its own spot")
   m.free:Hide()
   m:SetScript("OnDragStart", function(s) if not s.sizing then s:StartMoving() end end)
   m:SetScript("OnDragStop", function(s) s:StopMovingOrSizing(); storeSpot(s) end)
@@ -245,6 +257,17 @@ local function makeMover(e)
     s.s0 = e.scale()
     -- how far the cursor is from that corner now = the size it has now
     s.d0 = math.max(20, math.sqrt((cx / us - left) ^ 2 + (cy / us - top) ^ 2))
+    if e.resize then
+      -- (the search bar: sideways its width, up and down its size)
+      local ms = m:GetEffectiveScale() / us
+      local dx, dy = (m:GetRight() or 0) * ms - cx / us, (m:GetBottom() or 0) * ms - cy / us
+      s:SetScript("OnUpdate", function(self)
+        local x, y = GetCursorPosition()
+        e.resize(self.left, self.top, x / us + dx - self.left, self.top - (y / us + dy))
+        placeMover(m)
+      end)
+      return
+    end
     s:SetScript("OnUpdate", function(self)
       local x, y = GetCursorPosition()
       local d = math.sqrt((x / us - self.left) ^ 2 + (y / us - self.top) ^ 2)
@@ -265,6 +288,8 @@ local function makeMover(e)
     applyTo(e)
     for _, o in pairs(movers) do placeMover(o) end
   end)
+  -- (the button's and the bar's box over the list's, should they ever overlap)
+  if e.key == "button" or e.key == "bar" then m:SetFrameLevel(40); g:SetFrameLevel(45) end
   movers[e.key] = m
   return m
 end
@@ -503,6 +528,7 @@ function L:Refresh()
       attach(e)
     end
   end
+  if movers.menu then placeMover(movers.menu); attach(ELEMS[2]) end        -- (it hangs on the bar's: last)
 end
 function L:Replace()
   if not active then return end
@@ -528,8 +554,12 @@ function L:Leave()
 end
 function L:Reset()
   for _, e in ipairs(ELEMS) do
-    e.set(nil)
-    e.setScale(1)
+    -- (the button while the search bar stands in its place, and the other way round: left as it is)
+    if not (e.hidden and e.hidden()) then
+      e.set(nil)
+      e.setScale(1)
+      if e.reset then e.reset() end
+    end
   end
   if I.Menu then I.Menu:ApplyLook(true) end
   for _, e in ipairs(ELEMS) do

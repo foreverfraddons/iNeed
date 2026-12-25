@@ -6,7 +6,7 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.62"
-I.REV = 81
+I.REV = 82
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- an item's name, link, ... (WoW Forever has it in C_Item only: the old global is gone)
@@ -116,6 +116,7 @@ I.L = setmetatable({}, {
 local DEFAULT_GLOBAL = {
   debug = false,
   button = { shown = true, locked = false, scale = 1 },   -- the EyeKneed button (Menu.lua)
+  bar = { on = false, w = 340, scale = 1 },               -- the search bar in its place (+ at, menuAt)
   arrow = { shown = true, locked = false, scale = 1, style = 1, side = "left" },    -- the direction arrow (Track.lua)
   guide = { scale = 1 },                                  -- the step card (Guide.lua)
   minimap = { hide = false, angle = 232 },                -- minimap button (Host.lua)
@@ -187,7 +188,7 @@ I.ReadPlayer = readPlayer
 -- everything"): these live in EyeKneedChar.set. What was learned about the world (prices, vendors, trainers, flight
 -- costs) stays shared by the account: it's the same for everybody.
 local PERSONAL = {}
-for k in ("button arrow guide minimap collect beacon line glow plates sound look hidden shown order runAt goalAt favs farm runs ahscan ahtip introDone hideTipSeen"):gmatch("%a+") do PERSONAL[k] = true end
+for k in ("button bar arrow guide minimap collect beacon line glow plates sound look hidden shown order runAt goalAt favs farm runs ahscan ahtip introDone hideTipSeen"):gmatch("%a+") do PERSONAL[k] = true end
 I.PERSONAL = PERSONAL
 local function copy(v)
   if type(v) ~= "table" then return v end

@@ -1,5 +1,8 @@
 -- EyeKneed button and its drop-down.
 -- The button: left-click opens the list, right-click the options, drag moves it.
+-- Search bar mode (user 2026-12-25: "just the search bar with the icon shrunk down beside it"): the box and the
+-- star on their own bar, the small icon beside them; typing drops the finds out of the bar, the icon and the star
+-- open the list as ever. Moved by its icon or any part of it, resized by the grip in its corner.
 -- The list: a search box on top, then the quick ones (repairs, food and water, innkeeper, flight
 -- master, stable master, your class trainer) - or what the search finds. Every row shows the nearest
 -- one and has two buttons: "Waypoint" (straight there) and "Guide me" (flights, boats, hearthstone) - EverArrow leads.
@@ -12,6 +15,16 @@ local M = {}
 I.Menu = M
 
 local btn, menu, opts
+local bar                       -- the search bar (EyeKneedBar)
+local onBar = false             -- the open list hangs on the bar and uses the bar's search box
+local BAR_H, BAR_MIN = 34, 190  -- the bar's height, and the narrowest it gets, at size 100%
+local function barOn() return I.db.bar.on and true or false end
+-- what stands on the screen: the button, or the bar in its place
+local function anchor() if barOn() then return bar end return btn end
+-- the list's own spot (layout mode): one for the button, one for the bar
+local function listSpot() if barOn() then return I.db.bar.menuAt end return (I.db.look or {}).menuAt end
+local function setListSpot(v) if barOn() then I.db.bar.menuAt = v else I.db.look.menuAt = v end end
+M.ListSpot, M.SetListSpot, M.BarOn = listSpot, setListSpot, barOn
 -- the list's measures: the roomy one, or the compact one (settings) - slim rows, one line each
 local MAXROWS = 12
 local ROWS, ROW_H, W = 7, 50, 340
@@ -186,7 +199,8 @@ local function paint()
   end
   for i = ROWS + 1, MAXROWS do if rows[i] then rows[i].entry = nil; rows[i]:Hide() end end
   -- the head of the "other choices" view: back, what it is, what it needs
-  local top = 40
+  local top = onBar and 8 or 40        -- (the bar has the search box: the list starts with its rows)
+  menu.back:SetPoint("TOPLEFT", 8, -(top - 2))
   if view.mode == "favs" then
     menu.back:Show()
     menu.head:SetText("|T" .. I.Shop.STAR .. ":14:14:0:0:64:64:0:64:0:64:224:176:74|t Favourites")
@@ -229,11 +243,7 @@ local function paint()
   local n = 0
   for _, q in ipairs(C:Quick(true)) do if C.IsHidden(q) then n = n + 1 end end
   menu.hiddenBtn.count:SetText(n > 0 and n or "")
-  if menu.star then
-    local on = view.mode == "favs"
-    menu.star.icon:SetVertexColor(T.rgba(on and T.c.gold or T.c.dim))
-    menu.star.icon:SetAlpha(on and 1 or 0.8)
-  end
+  M.PaintStars(view.mode == "favs")
   if menu.cart and I.Shop then
     local open = I.Shop.Open()
     menu.cart.count:SetText(open > 0 and open or "")
@@ -241,6 +251,14 @@ local function paint()
   end
   menu.hiddenBtn.icon:SetDesaturated(n == 0)
   menu.hiddenBtn.icon:SetAlpha(n == 0 and 0.55 or 1)
+end
+function M.PaintStars(on)
+  for _, s in ipairs({ menu and menu.star or false, bar and bar.star or false }) do
+    if s then
+      s.icon:SetVertexColor(T.rgba(on and T.c.gold or T.c.dim))
+      s.icon:SetAlpha(on and 1 or 0.8)
+    end
+  end
 end
 local function refresh() rebuild(); paint() end
 M.Refresh = function() if menu and menu:IsShown() then candCache = {}; refresh() end end
@@ -630,39 +648,28 @@ function M:Scroll(d)
   if o ~= view.offset then view.offset = o; paint() end
 end
 
-local function buildMenu()
-  menu = CreateFrame("Frame", "EyeKneedMenu", UIParent)
-  menu:SetSize(W, 200)
-  menu:SetFrameStrata("DIALOG")
-  T.Front(menu)
-  menu:SetClampedToScreen(true)
-  menu:EnableMouse(true)
-  menu:EnableMouseWheel(true)
-  menu:SetScript("OnMouseWheel", function(_, d) M:Scroll(d) end)
-  T.Panel(menu)
-  if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedMenu") end
-  -- search
-  local box = CreateFrame("EditBox", "EyeKneedSearchBox", menu)
-  menu.search = box
-  box:SetSize(W - 44, 24)
-  box:SetPoint("TOPLEFT", 8, -8)
-  -- favourites: the star beside the search box
-  local star = CreateFrame("Button", nil, menu)
-  menu.star = star
+local function blank(t) return not (t or ""):find("%S") end
+-- text put in by us: the box's own "text changed" (which can come a frame later) then has nothing to do
+local function setText(box, t)
+  box.last = t
+  box:SetText(t)
+  box.hint:SetShown(t == "")
+end
+-- a search box and the favourites star beside it: the list's own, and the search bar's
+local openList
+local function makeSearch(parent, name)
+  local box = CreateFrame("EditBox", name, parent)
+  box.last = ""
+  local star = CreateFrame("Button", nil, parent)
   star:SetSize(24, 24)
-  star:SetPoint("LEFT", box, "RIGHT", 4, 0)
   star.bg = T.RFill(star, "bg2")
   T.Border(star, T.c.line)
   star.icon = star:CreateTexture(nil, "ARTWORK")
   star.icon:SetTexture(I.MEDIA .. "star")
   star.icon:SetSize(16, 16)
   star.icon:SetPoint("CENTER")
-  star:SetScript("OnClick", function()
-    if view.mode == "favs" then view.mode = "root" else view.mode, view.query = "favs", nil end
-    view.offset = 0
-    box:ClearFocus()
-    refresh()
-  end)
+  star.icon:SetVertexColor(T.rgba(T.c.dim))
+  star.icon:SetAlpha(0.8)
   star:SetScript("OnEnter", function(s)
     T.SetBorderColor(s, T.rgba(T.c.accent))
     GameTooltip:SetOwner(s, "ANCHOR_TOP")
@@ -683,28 +690,68 @@ local function buildMenu()
   glass:SetSize(14, 14)
   glass:SetPoint("LEFT", 7, -1)
   glass:SetVertexColor(T.rgba(T.c.dim))
+  box.glass = glass
   box.hint = T.Text(box, 11, T.c.dim)
   box.hint:SetPoint("LEFT", 26, 0)
+  box.hint:SetPoint("RIGHT", -6, 0)
+  box.hint:SetWordWrap(false)
   box.hint:SetText("I need...  (type to search)")
+  box:SetScript("OnEditFocusGained", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)) end)
+  box:SetScript("OnEditFocusLost", function(s) T.SetBorderColor(s, T.rgba(T.c.line)) end)
+  return box, star
+end
+-- Enter: a waypoint to the first one found
+local function goFirst()
+  -- (typed fast: the list may still be the one from before the last letters)
+  if not blank(menu.search:GetText()) then rebuild(); paint() end
+  local e = view.list[1]
+  if e and e.cand == nil and e.query then e.cand = cands(e.query)[1] or false end
+  if e and e.cand then go(e, "waypoint") end
+end
+
+local function buildMenu()
+  menu = CreateFrame("Frame", "EyeKneedMenu", UIParent)
+  menu:SetSize(W, 200)
+  menu:SetFrameStrata("DIALOG")
+  T.Front(menu)
+  menu:SetClampedToScreen(true)
+  menu:EnableMouse(true)
+  menu:EnableMouseWheel(true)
+  menu:SetScript("OnMouseWheel", function(_, d) M:Scroll(d) end)
+  T.Panel(menu)
+  if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedMenu") end
+  -- search
+  local box, star = makeSearch(menu, "EyeKneedSearchBox")
+  menu.search, menu.ownSearch, menu.star = box, box, star
+  box:SetSize(W - 44, 24)
+  box:SetPoint("TOPLEFT", 8, -8)
+  star:SetPoint("LEFT", box, "RIGHT", 4, 0)
+  star:SetScript("OnClick", function()
+    if view.mode == "favs" then view.mode = "root" else view.mode, view.query = "favs", nil end
+    view.offset = 0
+    box:ClearFocus()
+    refresh()
+  end)
   box:SetScript("OnTextChanged", function(s)
-    s.hint:SetShown(s:GetText() == "")
+    local t = s:GetText()
+    s.hint:SetShown(t == "")
+    if t == s.last then return end
+    s.last = t
     view.mode, view.query, view.offset = "root", nil, 0
     I.Throttle("search", 0.15, refresh)
   end)
   box:SetScript("OnEscapePressed", function(s)
     if s:GetText() ~= "" then s:SetText("") else s:ClearFocus(); M:Close() end
   end)
-  box:SetScript("OnEnterPressed", function(s)
-    s:ClearFocus()
-    local e = view.list[1]
-    if e and e.cand == nil and e.query then e.cand = cands(e.query)[1] or false end
-    if e and e.cand then go(e, "waypoint") end
+  box:SetScript("OnEnterPressed", function(s) s:ClearFocus(); goFirst() end)
+  -- closed, however it came: the bar is empty again ("I need...")
+  menu:SetScript("OnHide", function(s)
+    if s:IsShown() then return end            -- (only the whole interface was hidden: Alt-Z)
+    M.PaintStars(false)
+    if onBar and bar then bar.typed = nil; setText(bar.box, "") end
   end)
-  box:SetScript("OnEditFocusGained", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)) end)
-  box:SetScript("OnEditFocusLost", function(s) T.SetBorderColor(s, T.rgba(T.c.line)) end)
   -- the "other choices" head
   menu.back = T.Button(menu, "< Back", 56, 18)
-  menu.back:SetPoint("TOPLEFT", 8, -38)
   menu.back:SetScript("OnClick", function() view.mode, view.query, view.offset = "root", nil, 0; refresh() end)
   menu.head = T.Text(menu, 12, T.c.gold)
   menu.head:SetPoint("LEFT", menu.back, "RIGHT", 8, 0)
@@ -769,14 +816,42 @@ local function buildMenu()
   menu:Hide()
 end
 
+-- where the list hangs on the bar so that it never lies over what you're typing: above or below, wherever the
+-- longest list fits; beside it when neither has the room. bar = the bar (or its box in the layout mode)
+function M.HangOnBar(f, b)
+  local us = UIParent:GetEffectiveScale()
+  local s, k = b:GetEffectiveScale() / us, (look().menuScale or 1)
+  local left, right, top, bottom = b:GetLeft() * s, b:GetRight() * s, b:GetTop() * s, b:GetBottom() * s
+  local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+  local h, w, gap = (8 + 22 + ROWS * ROW_H + 30) * k, W * k, 6 * k
+  local above, below = sh - top - gap, bottom - gap
+  local up = (top + bottom) / 2 < sh * 0.45
+  local onRight = (left + right) / 2 > sw * 0.6
+  if (up and above or below) < h then
+    if (up and below or above) >= h then
+      up = not up
+    elseif sw - right - gap >= w then
+      f:SetPoint("TOPLEFT", b, "TOPRIGHT", 6, 0) return
+    elseif left - gap >= w then
+      f:SetPoint("TOPRIGHT", b, "TOPLEFT", -6, 0) return
+    else
+      up = above > below
+    end
+  end
+  local side = onRight and "RIGHT" or "LEFT"
+  f:SetPoint((up and "BOTTOM" or "TOP") .. side, b, (up and "TOP" or "BOTTOM") .. side, 0, up and 6 or -6)
+end
 local function anchorMenu()
   menu:ClearAllPoints()
   -- (its own spot when you gave it one in the layout mode; else it hangs on the button)
-  if look().menuAt then
-    T.Place(menu, look().menuAt, "CENTER", 0, 80)
-  elseif (M.from or btn) and (M.from or btn):IsShown() and (M.from or btn):GetCenter() then
+  local home = M.from or anchor()
+  if listSpot() then
+    T.Place(menu, listSpot(), "CENTER", 0, 80)
+  elseif home and home == bar and bar:IsShown() and bar:GetCenter() then
+    M.HangOnBar(menu, bar)
+  elseif home and home:IsShown() and home:GetCenter() then
     -- (opened from a data bar block - EllesmereUI DataBars, Titan ...: it hangs on that block - Broker.lua)
-    local btn = M.from or btn
+    local btn = home
     local _, cy = btn:GetCenter()
     local cx = btn:GetCenter()
     local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
@@ -800,12 +875,17 @@ function M:ApplyLook(quiet)
   if menu then
     menu:SetScale(lk.menuScale or 1)
     menu:SetWidth(W)
-    menu.search:SetSize(W - 44, 24)
+    menu.ownSearch:SetSize(W - 44, 24)
     menu.info:SetWidth(W - 22)
     for i = 1, MAXROWS do if rows[i] then layoutRow(rows[i]) end end
     if not quiet and menu:IsShown() then refresh() end
   end
   if btn then btn:SetScale(I.db.button.scale or 1) end
+  M:SizeBar()
+  M.PaintStars(M:IsOpen() and view.mode == "favs")
+  for _, b in ipairs({ menu and menu.ownSearch or false, bar and bar.box or false }) do
+    if b then b.glass:SetVertexColor(T.rgba(T.c.dim)) end
+  end
   if _G.EyeKneedTeach then _G.EyeKneedTeach:SetScale(lk.winScale or 1) end
   if I.Layout and I.Layout.Active and I.Layout:Active() then
     I.Layout:Refresh()
@@ -1012,17 +1092,80 @@ BUILD.menu = function()
   form.dropdown("Rows", { { id = "roomy", label = "Roomy" }, { id = "compact", label = "Compact" } },
     function() return look().compact and "compact" or "roomy" end, function(id) look().compact = id == "compact" end)
   form.slider("Size", 0.6, 1.8, 0.05, function() return look().menuScale or 1 end, function(v) look().menuScale = v end, pct)
-  form.dropdown("Where it opens", { { id = "button", label = "At the button" }, { id = "spot", label = "Its own spot" } },
-    function() return look().menuAt and "spot" or "button" end,
-    function(id) if id == "button" then look().menuAt = nil; relayout() end end)
+  form.dropdown("Where it opens", { { id = "button", label = "At the button / bar" }, { id = "spot", label = "Its own spot" } },
+    function() return listSpot() and "spot" or "button" end,
+    function(id) if id == "button" then setListSpot(nil); relayout() end end)
   form.y = form.y - 4
   form.button("Reset the list", function()
     local lk = look()
-    lk.menuScale, lk.menuAt, lk.compact = 1, nil, false
+    lk.menuScale, lk.compact = 1, false
+    setListSpot(nil)
     M:ApplyLook(); relayout()
   end)
   form.done()
   return f
+end
+BUILD.bar = function()
+  local f = window("EyeKneedBarOptions", "Search bar", 300, "FULLSCREEN_DIALOG")
+  local form = newForm(f, 300)
+  form.slider("Size", 0.6, 2.5, 0.05, function() return I.db.bar.scale or 1 end, function(v) I.db.bar.scale = v end, pct)
+  form.slider("Width", 190, 1000, 10, function() local c = I.db.bar; return math.max(BAR_MIN * (c.scale or 1), c.w or 340) end, function(v) I.db.bar.w = v end,
+    function(v) return math.floor(v + 0.5) .. "" end)
+  form.dropdown("Minimap button", ONOFF, function() return not I.db.minimap.hide end,
+    function(id) I.db.minimap.hide = not id; if I.Host and I.Host.RefreshMinimap then I.Host:RefreshMinimap() end end)
+  form.dropdown("Locked in place", ONOFF, function() return I.db.button.locked and true or false end, function(id) I.db.button.locked = id end)
+  form.y = form.y - 4
+  form.button("Reset the search bar", function() local c = I.db.bar; c.scale, c.w, c.at = 1, 340, nil; M:ApplyLook(); relayout() end)
+  form.done()
+  return f
+end
+BUILD.win = function()
+  local f = window("EyeKneedWindowOptions", "Detail window", 300, "FULLSCREEN_DIALOG")
+  local form = newForm(f, 300)
+  form.slider("Size", 0.6, 1.6, 0.05, function() return look().winScale or 1 end, function(v) look().winScale = v end, pct)
+  form.y = form.y - 4
+  form.button("Reset the window", function() look().winScale, look().winAt = 1, nil; M:ApplyLook(); relayout() end)
+  form.done()
+  return f
+end
+function M:ElementOpen() return elemOpen end
+function M:CloseElementOptions()
+  for _, w in pairs(elemWin) do w:Hide() end
+  if dropList then dropList:Hide() end
+  elemOpen = nil
+end
+-- open (or close, when it is open already) the settings of one thing, under its box (above it when
+-- there is no room below)
+function M:ElementOptions(key, box)
+  if not BUILD[key] then return end
+  if elemOpen == key then M:CloseElementOptions() return end
+  M:CloseElementOptions()
+  local f = elemWin[key]
+  if not f then
+    f = BUILD[key]()
+    elemWin[key] = f
+    f:SetScript("OnHide", function()
+      if dropList then dropList:Hide() end
+      if elemOpen == key then elemOpen = nil; if I.Layout and I.Layout.Select then I.Layout:Select(nil) end end
+    end)
+  end
+  for _, u in ipairs(f.updaters) do u() end
+  f:ClearAllPoints()
+  local s = box and box.GetEffectiveScale and (box:GetEffectiveScale() / UIParent:GetEffectiveScale()) or 1
+  local bottom = box and box:GetBottom() and box:GetBottom() * s or nil
+  local cx = box and box:GetCenter()
+  if bottom and cx then
+    local x = cx * s
+    if bottom - 46 > f:GetHeight() then
+      f:SetPoint("TOP", UIParent, "BOTTOMLEFT", x, bottom - 40)
+    else
+      f:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", x, (box:GetTop() or 0) * s + 22)
+    end
+  else
+    f:SetPoint("CENTER")
+  end
+  elemOpen = key
+  f:Show()
 end
 -- ------------------------------------------------------------------ the small settings window (the gear)
 local function buildSettings()
@@ -1031,6 +1174,9 @@ local function buildSettings()
   f:SetScript("OnHide", function() if dropList then dropList:Hide() end end)
   if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedSettings") end
   local form = newForm(f, 290)
+  form.head("On your screen")
+  form.dropdown("Show EyeKneed as", { { id = false, label = "Button" }, { id = true, label = "Search bar" } }, barOn, function(id) M:SetBar(id) end)
+  form.y = form.y - 4
   form.head("Look and layout")
   form.note("Click a box in the layout to change that thing: theme and borders on the list, the button's size and so on.", 3)
   form.button("Edit layout and look", function() f:Hide(); if I.Layout then I.Layout:Enter() end end)
@@ -1070,27 +1216,38 @@ function M:ToggleSettings()
   end
   settings:Show()
 end
-function M:Parts() return { menu = menu, button = btn, rows = rows, settings = settings } end
+function M:Parts() return { menu = menu, button = btn, bar = bar, rows = rows, settings = settings } end
 
-function M:Open(text)
+-- text: what to search for. how.typing: opened by typing in the bar (its text and focus stay as they are);
+-- how.favs: with the favourites
+openList = function(text, how)
   if not I.ready then return end
   if not C:Build() then
     I:Print("ForeverDB isn't installed or enabled - EyeKneed needs it for its data (CurseForge: ForeverDB).")
     return
   end
+  how = how or {}
+  if bar then bar.noData = nil end
   measures()
   if not menu then buildMenu() end
+  -- the bar's search box, or the list's own (the button, a data bar's block, the bar hidden)
+  local was = onBar
+  onBar = barOn() and bar ~= nil and bar:IsShown() and not M.from
+  if was and not onBar and bar then bar.typed = nil; setText(bar.box, "") end
+  menu.search = onBar and bar.box or menu.ownSearch
+  menu.ownSearch:SetShown(not onBar); menu.star:SetShown(not onBar)
+  if bar then bar.typed = how.typing and true or nil end
   M:ApplyLook(true)
   if opts then opts:Hide() end
   candCache = {}
-  view.mode, view.query, view.offset = "root", nil, 0
+  view.mode, view.query, view.offset = how.favs and "favs" or "root", nil, 0
   anchorMenu()
   menu:Show()
-  menu.search:SetText(text or "")
-  menu.search.hint:SetShown((text or "") == "")
+  if not how.typing then setText(menu.search, text or "") end
   refresh()
   if text and text ~= "" then menu.search:SetFocus() end
 end
+function M:Open(text) openList(text) end
 function M:Close()
   if not menu then return end
   if drag.from then drag.from = nil; if menu.ghost then menu.ghost:Hide(); menu.dropLine:Hide() end; if drag.row then drag.row:SetAlpha(1); drag.row = nil end end
@@ -1107,10 +1264,11 @@ local OPTS = {
   { "Sounds", get = function() return I.db.sound end, set = function(v) I.db.sound = v end },
   { "Settings, layout and look", function() M:Open(); M:ToggleSettings() end },
   { "Reset the list's order", function() M:ResetOrder() end, show = function() return I.db.order ~= nil end },
-  { "Lock this button", get = function() return I.db.button.locked end, set = function(v) I.db.button.locked = v end },
-  { "Bigger button", function() M:ButtonScale(math.min(2, (I.db.button.scale or 1) + 0.15)) end },
-  { "Smaller button", function() M:ButtonScale(math.max(0.6, (I.db.button.scale or 1) - 0.15)) end },
-  { "Hide this button  (/eyekneed button)", function() M:ShowButton(false) end },
+  { "Search bar instead of the button", get = barOn, set = function(v) M:SetBar(v) end },
+  { "Lock it in place", get = function() return I.db.button.locked end, set = function(v) I.db.button.locked = v end },
+  { "Bigger", function() M:Bigger(0.15) end },
+  { "Smaller", function() M:Bigger(-0.15) end },
+  { "Hide it  (/eyekneed button)", function() M:ShowButton(false) end },
 }
 local function showOpts()
   if not opts then
@@ -1158,6 +1316,7 @@ local function showOpts()
   end
   opts:SetSize(226, n * 21 + 16)
   opts:ClearAllPoints()
+  local btn = anchor()
   if btn and btn:IsShown() and btn:GetCenter() then
     local _, cy = btn:GetCenter()
     local up = cy * btn:GetEffectiveScale() / UIParent:GetEffectiveScale() < UIParent:GetHeight() * 0.45
@@ -1170,58 +1329,47 @@ end
 M.ShowOptions = showOpts
 
 -- ------------------------------------------------------------------ the button
-local function buildButton()
-  local cfg = I.db.button
-  btn = CreateFrame("Button", "EyeKneedButton", UIParent)
-  btn:SetSize(46, 46)
-  btn:SetScale(cfg.scale or 1)
-  btn:SetFrameStrata("MEDIUM")
-  btn:SetMovable(true)
-  btn:SetClampedToScreen(true)
-  btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-  btn:RegisterForDrag("LeftButton")
-  T.Place(btn, cfg.at, "CENTER", 320, -140)
-  btn.ring = btn:CreateTexture(nil, "BACKGROUND")
-  btn.ring:SetTexture(I.MEDIA .. "glow")
-  btn.ring:SetPoint("CENTER")
-  btn.ring:SetSize(78, 78)
-  btn.ring:SetVertexColor(T.c.teal[1], T.c.teal[2], T.c.teal[3], 0)
-  btn.icon = btn:CreateTexture(nil, "ARTWORK")
-  btn.icon:SetTexture(I.MEDIA .. "icon")
-  btn.icon:SetAllPoints()
-  btn.hl = btn:CreateTexture(nil, "HIGHLIGHT")
-  btn.hl:SetTexture(I.MEDIA .. "glow")
-  btn.hl:SetPoint("CENTER")
-  btn.hl:SetSize(70, 70)
-  btn.hl:SetBlendMode("ADD")
-  btn.hl:SetVertexColor(T.c.gold[1], T.c.gold[2], T.c.gold[3], 0.6)
-  btn:SetScript("OnDragStart", function(s) if not cfg.locked then s:StartMoving() end end)
-  btn:SetScript("OnDragStop", function(s)
-    s:StopMovingOrSizing()
-    cfg.at = T.SaveSpot(s)
-    if menu and menu:IsShown() then anchorMenu() end
-  end)
-  btn:SetScript("OnClick", function(_, b)
-    if b == "RightButton" then
+-- the icon with its glow, clicks, tooltip and the soft pulse while something is being tracked: the button, and
+-- the small one on the search bar
+local function dress(b, size)
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b:RegisterForDrag("LeftButton")
+  b.ring = b:CreateTexture(nil, "BACKGROUND")
+  b.ring:SetTexture(I.MEDIA .. "glow")
+  b.ring:SetPoint("CENTER")
+  b.ring:SetSize(size * 1.7, size * 1.7)
+  b.ring:SetVertexColor(T.c.teal[1], T.c.teal[2], T.c.teal[3], 0)
+  b.icon = b:CreateTexture(nil, "ARTWORK")
+  b.icon:SetTexture(I.MEDIA .. "icon")
+  b.icon:SetAllPoints()
+  b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+  b.hl:SetTexture(I.MEDIA .. "glow")
+  b.hl:SetPoint("CENTER")
+  b.hl:SetSize(size * 1.52, size * 1.52)
+  b.hl:SetBlendMode("ADD")
+  b.hl:SetVertexColor(T.c.gold[1], T.c.gold[2], T.c.gold[3], 0.6)
+  b:SetScript("OnClick", function(_, mouse)
+    if mouse == "RightButton" then
       if opts and opts:IsShown() then opts:Hide() else showOpts() end
     else
       M:Toggle()
     end
   end)
-  btn:SetScript("OnEnter", function(s)
+  b:SetScript("OnEnter", function(s)
     GameTooltip:SetOwner(s, "ANCHOR_TOP")
     GameTooltip:AddLine("EyeKneed", T.c.teal[1], T.c.teal[2], T.c.teal[3])
     local a = TK:Current()
     if a then GameTooltip:AddLine("Tracking: " .. (a.label or ""), T.c.gold[1], T.c.gold[2], T.c.gold[3], true) end
     GameTooltip:AddLine("Left-click: what do you need?", 1, 1, 1)
     GameTooltip:AddLine("Right-click: options" .. (a and " / stop" or ""), 1, 1, 1)
-    GameTooltip:AddLine("Drag to move", 0.6, 0.6, 0.6)
+    if not I.db.button.locked then
+      GameTooltip:AddLine(s == btn and "Drag to move" or "Drag to move, drag the corner to resize", 0.6, 0.6, 0.6)
+    end
     GameTooltip:Show()
   end)
-  btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  -- a soft pulse while something is being tracked
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
   local t = 0
-  btn:SetScript("OnUpdate", function(s, el)
+  b:SetScript("OnUpdate", function(s, el)
     if not TK:Current() then
       if s.pulsing then s.pulsing = nil; s.ring:SetVertexColor(T.c.teal[1], T.c.teal[2], T.c.teal[3], 0) end
       return
@@ -1231,24 +1379,263 @@ local function buildButton()
     s.ring:SetVertexColor(T.c.teal[1], T.c.teal[2], T.c.teal[3], 0.35 + 0.3 * math.sin(t * 3))
   end)
 end
+local function buildButton()
+  local cfg = I.db.button
+  btn = CreateFrame("Button", "EyeKneedButton", UIParent)
+  btn:SetSize(46, 46)
+  btn:SetScale(cfg.scale or 1)
+  btn:SetFrameStrata("MEDIUM")
+  btn:SetMovable(true)
+  btn:SetClampedToScreen(true)
+  T.Place(btn, cfg.at, "CENTER", 320, -140)
+  dress(btn, 46)
+  btn:SetScript("OnDragStart", function(s) if not cfg.locked then s:StartMoving() end end)
+  btn:SetScript("OnDragStop", function(s)
+    s:StopMovingOrSizing()
+    cfg.at = T.SaveSpot(s)
+    if menu and menu:IsShown() then anchorMenu() end
+  end)
+end
+
+-- ------------------------------------------------------------------ the search bar
+-- I.db.bar = { on, w = its width on the screen, scale = its height / 34, at, menuAt }
+function M.BarSize()
+  local c = I.db.bar
+  return math.max(BAR_MIN, (c.w or 340) / (c.scale or 1)), BAR_H
+end
+function M:SizeBar()
+  if not bar then return end
+  bar:SetScale(I.db.bar.scale or 1)
+  bar:SetSize(M.BarSize())
+end
+-- its top left corner and size on the screen (UIParent units): kept, and put on the bar
+function M:BarResize(left, top, w, h)
+  local c = I.db.bar
+  c.scale = math.floor(math.max(0.6, math.min(2.5, h / BAR_H)) * 100 + 0.5) / 100
+  c.w = math.floor(math.max(BAR_MIN * c.scale, math.min(1000, w)) + 0.5)
+  c.at = { "TOPLEFT", left / c.scale, (top - (UIParent:GetHeight() or 900)) / c.scale }
+  M:SizeBar()
+end
+local function screenRect(f)
+  local s = f:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  return (f:GetLeft() or 0) * s, (f:GetTop() or 0) * s, (f:GetRight() or 0) * s, (f:GetBottom() or 0) * s
+end
+local function placeBar() if not bar then return end T.Place(bar, I.db.bar.at, "CENTER", 0, -180) end
+local function buildBar()
+  bar = CreateFrame("Frame", "EyeKneedBar", UIParent)
+  bar:SetFrameStrata("MEDIUM")
+  bar:SetMovable(true)
+  bar:SetClampedToScreen(true)
+  M:SizeBar()
+  placeBar()
+  local function start() if not I.db.button.locked then bar.moving = true; bar:StartMoving() end end
+  local function stop()
+    if not bar.moving then return end
+    bar.moving = nil
+    bar:StopMovingOrSizing()
+    I.db.bar.at = T.SaveSpot(bar)
+    if menu and menu:IsShown() then anchorMenu() end
+  end
+  local function handle(f)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", start)
+    f:SetScript("OnDragStop", stop)
+  end
+  -- the button, shrunk down beside the box
+  local icon = CreateFrame("Button", nil, bar)
+  bar.icon = icon
+  icon:SetSize(32, 32)
+  icon:SetPoint("LEFT", 0, 0)
+  dress(icon, 32)
+  handle(icon)
+  -- the box and the star, as on top of the list
+  local p = CreateFrame("Frame", nil, bar)
+  bar.panel = p
+  p:SetPoint("TOPLEFT", 36, 0)
+  p:SetPoint("BOTTOMRIGHT", 0, 0)
+  p:EnableMouse(true)
+  T.Panel(p)
+  handle(p)
+  local box, star = makeSearch(p, "EyeKneedBarSearch")
+  bar.box, bar.star = box, star
+  star:SetPoint("RIGHT", -5, 0)
+  box:SetHeight(24)
+  box:SetPoint("LEFT", 5, 0)
+  box:SetPoint("RIGHT", star, "LEFT", -4, 0)
+  -- over the box while you're not typing: a click starts typing, a drag moves the bar, right-click the options
+  local cover = CreateFrame("Button", nil, p)
+  bar.cover = cover
+  cover:SetAllPoints(box)
+  cover:SetFrameLevel((box:GetFrameLevel() or 1) + 3)
+  cover:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  handle(cover)
+  -- (locked: a click that slipped a little is still a click)
+  cover:SetScript("OnDragStart", function() if I.db.button.locked then box:SetFocus() else start() end end)
+  cover:SetScript("OnClick", function(_, mouse)
+    if mouse == "RightButton" then
+      if opts and opts:IsShown() then opts:Hide() else showOpts() end
+    else
+      if opts then opts:Hide() end
+      box:SetFocus()
+    end
+  end)
+  box:HookScript("OnEditFocusGained", function()
+    cover:Hide()
+    I.After(0, function() C:Build() end)          -- (ForeverDB is loaded now, not at the first letter)
+  end)
+  box:HookScript("OnEditFocusLost", function() cover:Show() end)
+  box:SetScript("OnTextChanged", function(s)
+    local t = s:GetText()
+    s.hint:SetShown(t == "")
+    if t == s.last then return end
+    s.last = t
+    local open = onBar and M:IsOpen()
+    if blank(t) then
+      -- nothing typed any more: the finds go; a list the icon opened shows its own rows again
+      if not open then return end
+      if bar.typed then menu:Hide() return end
+    elseif not open then
+      if bar.noData then return end
+      openList(nil, { typing = true })
+      bar.noData = not M:IsOpen() or nil          -- (no ForeverDB: said once, not at every letter)
+      return
+    end
+    view.mode, view.query, view.offset = "root", nil, 0
+    I.Throttle("search", 0.15, refresh)
+  end)
+  -- Escape: out of the bar in one go
+  box:SetScript("OnEscapePressed", function(s) setText(s, ""); s:ClearFocus(); if onBar then M:Close() end end)
+  box:SetScript("OnEnterPressed", function(s)
+    s:ClearFocus()
+    if onBar and M:IsOpen() and not blank(s:GetText()) then goFirst() end
+  end)
+  star:SetScript("OnClick", function()
+    box:ClearFocus()
+    if onBar and M:IsOpen() and view.mode == "favs" then M:Close() else openList("", { favs = true }) end
+  end)
+  -- the grip in the corner: sideways the width, up and down the size
+  local g = CreateFrame("Button", nil, bar)
+  bar.grip = g
+  g:SetSize(16, 16)
+  g:SetPoint("BOTTOMRIGHT", 7, -7)
+  g:SetFrameLevel((bar:GetFrameLevel() or 1) + 12)
+  g.tex = g:CreateTexture(nil, "OVERLAY")
+  g.tex:SetAllPoints()
+  g.tex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+  g.hl = g:CreateTexture(nil, "HIGHLIGHT")
+  g.hl:SetAllPoints()
+  g.hl:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+  g:Hide()
+  local function done(s)
+    if not s.left then return end
+    s.left = nil
+    s:SetScript("OnUpdate", nil)
+    if menu and menu:IsShown() then anchorMenu() end
+  end
+  g:SetScript("OnMouseDown", function(s)
+    local x, y = GetCursorPosition()
+    local us = UIParent:GetEffectiveScale()
+    local left, top, right, bottom = screenRect(bar)
+    s.left, s.top = left, top
+    s.dx, s.dy = right - x / us, bottom - y / us         -- (from the cursor to the corner itself)
+    s:SetScript("OnUpdate", function(self)
+      local cx, cy = GetCursorPosition()
+      M:BarResize(self.left, self.top, cx / us + self.dx - self.left, self.top - (cy / us + self.dy))
+      placeBar()
+    end)
+  end)
+  g:SetScript("OnMouseUp", done)
+  g:SetScript("OnHide", done)
+  -- (only there while the mouse is at the bar)
+  local t = 0
+  bar:SetScript("OnUpdate", function(s, el)
+    t = t + el
+    if t < 0.1 then return end
+    t = 0
+    g:SetShown(g.left ~= nil or (not I.db.button.locked and not s.moving and not (I.Layout and I.Layout:Active())
+      and not (I.Ellesmere and I.Ellesmere.unlock) and s:IsMouseOver(6, -10, -6, 10)) or false)
+  end)
+end
+-- a click anywhere else: you're walking again, not typing
+I:On("GLOBAL_MOUSE_DOWN", function()
+  if bar and bar.box:HasFocus() and not bar.box:IsMouseOver() then bar.box:ClearFocus() end
+end)
+
+-- (for EllesmereUI's Unlock Mode, which wants the frame at login: made hidden when it isn't in use)
+function M.BarFrame()
+  if not bar then buildBar(); bar:Hide() end
+  return bar
+end
+-- the button or the bar, as set
+local function present()
+  local on, asBar = I.db.button.shown and true or false, barOn()
+  if on and asBar and not bar then buildBar() end
+  if on and not asBar and not btn then buildButton() end
+  if bar then
+    if not (on and asBar) then bar.box:ClearFocus() end
+    bar:SetShown(on and asBar)
+  end
+  if btn then btn:SetShown(on and not asBar) end
+end
+-- the button turned into a search bar, or back
+function M:SetBar(on)
+  on = on and true or false
+  if on == barOn() then return end
+  if I.Layout and I.Layout.Active and I.Layout:Active() then I:Print("Press Done in the layout first.") return end
+  local open = M:IsOpen()
+  M:Close()
+  local c = I.db.bar
+  if on and not c.at and btn and btn:IsShown() and btn:GetLeft() then
+    -- the first time: its icon where the button was
+    local s = c.scale or 1
+    local left, top, right, bottom = screenRect(btn)
+    if left + (c.w or 340) > UIParent:GetWidth() then left = math.max(0, right - (c.w or 340)) end
+    c.at = { "TOPLEFT", left / s, ((top + bottom + BAR_H * s) / 2 - (UIParent:GetHeight() or 900)) / s }
+  end
+  c.on = on
+  I.db.button.shown = true
+  present()
+  placeBar()
+  if open then M:Open() end
+end
 function M:ShowButton(on)
+  if not on and barOn() then M:Close() end
   I.db.button.shown = on and true or false
-  if on and not btn then buildButton() end
-  if btn then btn:SetShown(on and true or false) end
-  if not on then I:Print("Button hidden. /eyekneed opens the list, /eyekneed button brings the button back.") end
+  present()
+  if not on then
+    I:Print((barOn() and "Search bar" or "Button") .. " hidden. /eyekneed opens the list, /eyekneed button brings it back.")
+  end
 end
 function M:ButtonScale(s)
   I.db.button.scale = s
   if btn then btn:SetScale(s) end
 end
+-- a step bigger or smaller (the options)
+function M:Bigger(d)
+  if not barOn() then return M:ButtonScale(math.max(0.6, math.min(2, (I.db.button.scale or 1) + d))) end
+  if not bar then return end
+  local left, top, right, bottom = screenRect(bar)
+  local s = I.db.bar.scale or 1
+  local k = math.max(0.6, math.min(2.5, s + d)) / s
+  M:BarResize(left, top, (right - left) * k, (top - bottom) * k)
+  placeBar()
+end
 
 I:On("IN_READY", function()
   T.ApplyCommandCenter()
-  if I.db.button.shown then buildButton() end
+  present()
 end)
-I:Command("button", "show / hide the EyeKneed button", function() M:ShowButton(not I.db.button.shown) end)
+I:Command("button", "show / hide the EyeKneed button (or search bar)", function() M:ShowButton(not I.db.button.shown) end)
+I:Command("searchbar", "a search bar instead of the button, and back", function() M:SetBar(not barOn()) end)
 I:Command("stop", "stop tracking", function() TK:Stop("you") end)
-I:Command("reset", "put the button back where it started", function()
+I:Command("reset", "put the button (or search bar) back where it started", function()
+  if barOn() then
+    local c = I.db.bar
+    c.at, c.w, c.scale = nil, 340, 1
+    if bar then M:SizeBar(); placeBar() end
+    M:ShowButton(true)
+    return
+  end
   I.db.button.at = nil
   I.db.button.scale = 1
   if btn then btn:SetScale(1); T.Place(btn, nil, "CENTER", 320, -140) end

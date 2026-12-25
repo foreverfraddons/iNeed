@@ -236,6 +236,7 @@ local function menuParts() return M().Parts and M():Parts() or {} end
 local function openList() if not M():IsOpen() then M():Open() end end
 local function theButton()
   local p = menuParts()
+  if p.bar and p.bar:IsShown() then return p.bar end
   if p.button and p.button:IsShown() then return p.button end
   local mb = _G.EyeKneedMinimapButton
   if mb and mb:IsShown() then return mb end
@@ -245,7 +246,7 @@ local STEPS = {
     body = "One button for \"I need...\": repairs, food and drink, a trainer, a flight master, the auction house - or anything you type. EyeKneed finds the nearest and takes you there.\n\nA short tour shows you around and lets you set it up the way you like. About a minute.",
     next = "Show me around" },
   { title = "The button", target = theButton,
-    body = "Click it to open the list. Drag it to move it.\n\n/eyekneed opens the list too, and inside Command Center EyeKneed is one of its tools.",
+    body = "Click it to open the list. Drag it to move it.\n\nRather type right away? Right-click it and pick \"Search bar instead of the button\".\n\n/eyekneed opens the list too, and inside Command Center EyeKneed is one of its tools.",
     noTarget = "Your EyeKneed button is hidden right now: /eyekneed button brings it back. /eyekneed opens the list either way." },
   { title = "Everything you might need, nearest first", before = openList, target = function() return menuParts().menu end,
     body = "Type what you're after: \"anvil\", \"banker\", \"expert leatherworking\", an item or a name.\n\nRows you'll never use (a moonwell when you're not a tailor) start hidden for you." },

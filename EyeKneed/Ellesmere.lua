@@ -20,13 +20,15 @@ function E.On() return EUI() ~= nil end
 -- the real frame of each element, built when it isn't there yet
 local FRAMES = {
   button = function() return _G.EyeKneedButton end,
+  bar = function() return I.Menu.BarFrame() end,
   menu = function()
     if not _G.EyeKneedMenu and I.Menu then pcall(I.Menu.Open, I.Menu); pcall(I.Menu.Close, I.Menu) end
     return _G.EyeKneedMenu
   end,
 }
 local HIDDEN = {
-  button = function() return not I.db.button.shown end,
+  button = function() return not I.db.button.shown or I.db.bar.on end,
+  bar = function() return not (I.db.button.shown and I.db.bar.on) end,
 }
 
 local function sizeOf(el, f)
