@@ -158,6 +158,7 @@ end
 function E.Lock()
   if not ED then return end
   if not ED.dirty then say("Nothing changed yet.") return end
+  if #ED.list > 150 then say(("A route can have 150 points at most, this one has %d: remove some bends first."):format(#ED.list)) return end
   local r = ED.route
   local key = R.NewHandKey(r)
   local all, old = mine(), mine()[key]
@@ -172,7 +173,7 @@ function E.Lock()
     for k = #e.old, 11, -1 do e.old[k] = nil end
     local a = E.Answer(old.id)
     if not old.gone and type(old.was) == "table" then
-      if a and a.ok then e.was, e.waslen = old.n, old.len else e.was, e.waslen = old.was, old.waslen end
+      if a and a.ok or not a and old.told then e.was, e.waslen = old.n, old.len else e.was, e.waslen = old.was, old.waslen end
     end
   end
   all[key] = e
@@ -240,14 +241,15 @@ function E.Answers()
     elseif e.gone then
       if now() - (tonumber(e.t) or 0) > 30 * 86400 then mine()[key] = nil end
     elseif a and a.ok and not e.told then
-      e.told = now()
+      e.told = now()                             -- (kept: ForeverDB Sync's answers go after 60 days)
       say("Your change to the " .. tostring(e.name) .. " route in " .. tostring(e.zone) .. " was approved - everyone gets it with ForeverDB's next data.")
     elseif a and not a.ok then
       mine()[key] = nil
       revert(key, e.was)
-      local why = type(a.x) == "string" and a.x ~= "" and (': "' .. a.x:gsub("|", "||"):sub(1, 160) .. '".') or "."
+      -- (ForeverDB Sync writes a | in it as || already)
+      local why = type(a.x) == "string" and a.x ~= "" and (': "' .. a.x:gsub("||", "|"):sub(1, 160):gsub("|", "||") .. '".') or "."
       say("Your change to the " .. tostring(e.name) .. " route in " .. tostring(e.zone) .. " wasn't approved" .. why .. " You have the usual route again.")
-    elseif a and a.ok and theirs and (alike(theirs.n, e.n) or (tonumber(theirs.t) or 0) > (tonumber(e.t) or 0) and now() - (tonumber(e.told) or 0) > 7 * 86400) then
+    elseif (a and a.ok or e.told) and theirs and (alike(theirs.n, e.n) or (tonumber(theirs.t) or 0) > (tonumber(e.t) or 0) and now() - (tonumber(e.told) or 0) > 7 * 86400) then
       mine()[key] = nil                          -- (it came back with the data: that copy counts from now on)
       R.Forget()
     end
@@ -695,7 +697,7 @@ function E.Panel()
     local l = ED and ED.list or r.stops
     local own = r.handKey and mine()[r.handKey]
     panel.sub:SetText(("%d stops, %d bends%s"):format(real(l), #l - real(l),
-      ED and ED.dirty and "  -  |cffffcc52not locked in|r" or own and not own.gone and "  -  your own version" .. (E.Answer(own.id) and ", approved" or ", waiting for approval") or ""))
+      ED and ED.dirty and "  -  |cffffcc52not locked in|r" or own and not own.gone and "  -  your own version" .. ((own.told or E.Answer(own.id)) and ", approved" or ", waiting for approval") or ""))
   else
     panel.title:SetText("Change a farming route")
     panel.sub:SetText("Start a gathering route, or press Map on one.")
