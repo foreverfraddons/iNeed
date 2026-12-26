@@ -404,7 +404,19 @@ local function buildPanel()
   P.title:SetWordWrap(false)
   P.status = T.Text(P, 10, T.c.dim)
   P.status:SetPoint("TOPLEFT", P.title, "BOTTOMLEFT", 0, -2)
-  P.status:SetPoint("RIGHT", P, "RIGHT", -10, 0)
+  -- (user 2026-12-26: "Add button to go next and previous node in the route") - at the end of the "Stop 10 / 58" line
+  local function step(text, tip, dir)
+    local b = T.Button(P, text, 22, 16)
+    b.tip = tip
+    b:SetScript("OnClick", function() U.Step(dir) end)
+    b:Hide()
+    return b
+  end
+  P.next = step(">", "Next stop", 1)
+  P.next:SetPoint("TOPRIGHT", -10, -24)
+  P.prev = step("<", "Previous stop", -1)
+  P.prev:SetPoint("RIGHT", P.next, "LEFT", -3, 0)
+  P.status:SetPoint("TOPRIGHT", P.title, "BOTTOMRIGHT", 0, -2)
   P.status:SetJustifyH("LEFT")
   P.timer = T.Text(P, 20, T.c.text)
   P.timer:SetPoint("TOPLEFT", 10, -40)
@@ -542,6 +554,10 @@ function U.Paint()
     P.status:SetText(("Stop %d / %d  -  lap %d"):format(at, of, r.lap + 1))
     P.timer:SetText(clock(elapsed(r)))
   end
+  -- (creature camps have no order: EverArrow goes to the closest one that isn't waiting for its respawn)
+  local steps = r.phase == "run" and not r.spots and n > 1
+  P.next:SetShown(steps); P.prev:SetShown(steps)
+  P.status:SetPoint("TOPRIGHT", P.title, "BOTTOMRIGHT", steps and -53 or 0, -2)
   local total = totals(r)
   P.rate:SetText(r.t0 and U.RateText(r) or "")
   if r.goal then
@@ -603,6 +619,12 @@ local function aimStop()
   TK.onReach = function() U.Next() end
   if R.DrawMap then R.DrawMap() end
 end
+-- past the route's first stop: a new lap - unless you had gone back over it before
+local function forward(r)
+  if (r.back or 0) > 0 then r.back = r.back - 1 return end
+  r.lap = r.lap + 1
+  r.cantReach = {}
+end
 function U.Next()
   local r = run
   if not (r and r.phase == "run") then return end
@@ -611,11 +633,49 @@ function U.Next()
   for _ = 1, n do
     r.idx = r.idx % n + 1
     -- (a new lap: every stop gets another try)
-    if r.idx == r.first then r.lap = r.lap + 1; r.cantReach = {} end
+    if r.idx == r.first then forward(r) end
     if not r.cantReach[r.route.stops[r.idx]] then break end
   end
   r.visited = r.visited + 1
   aimStop()
+end
+-- the < and > buttons: the stop before / after this one, whatever was wrong with it. Points that only lead round things are passed over, and so
+-- is a stop you're standing at (it would count as reached at once and lead you straight back)
+function U.Step(dir)
+  local r = run
+  if not (r and r.phase == "run") or r.spots then return end
+  local stops = r.route.stops
+  local n = #stops
+  if n < 2 then return end
+  local here = D:PlayerPos()
+  local lap, back, start = r.lap, r.back, r.idx
+  -- (led round something: the number shown is already that of the stop behind it, so "next" counts from there)
+  if dir > 0 then
+    for _ = 1, n do
+      if not stops[r.idx].via then break end
+      r.idx = r.idx % n + 1
+      if r.idx == r.first then forward(r) end
+    end
+  end
+  local idx, was = r.idx, r.idx
+  for _ = 1, n do
+    if dir > 0 then
+      r.idx = r.idx % n + 1
+      if r.idx == r.first then forward(r) end
+    else
+      -- (back over the first stop: that lap isn't done yet)
+      if r.idx == r.first then if r.lap > 0 then r.lap = r.lap - 1 else r.back = (r.back or 0) + 1 end end
+      r.idx = (r.idx - 2) % n + 1
+    end
+    local st = stops[r.idx]
+    local d = here and here.i == r.route.inst and D.Dist(here, R.Pt(r.route, r.idx))
+    if r.idx ~= was and not st.via and not (d and d <= STOP_R) then idx = r.idx break end
+  end
+  if idx == was then r.idx, r.lap, r.back = start, lap, back return end      -- (no other stop to go to)
+  r.cantReach[stops[idx]] = nil
+  aimStop()
+  r.chosen = stops[idx]                -- (you want this one: a nearer one after it doesn't take over, see Tick)
+  U.Paint()
 end
 -- half a minute of moving about near a stop without getting any closer: it can't be got to (in the
 -- water, up a cliff, inside a rock) -> on to the next one instead of standing there for good
@@ -683,7 +743,8 @@ function U.Tick()
     local d0 = D.Dist(here, R.Pt(r.route, r.idx))
     local nxt = r.idx % n + 1
     local d1 = D.Dist(here, R.Pt(r.route, nxt))
-    if d1 < d0 and d1 < STOP_R * 1.6 then U.Next()
+    if r.chosen ~= r.route.stops[r.idx] then r.chosen = nil end
+    if d1 < d0 and d1 < STOP_R * 1.6 and not r.chosen then U.Next()
     elseif d0 and n > 2 and stuckAt(r, here, R.Pt(r.route, r.idx), dt) then
       local st = r.route.stops[r.idx]
       r.cantReach[st] = true
@@ -781,6 +842,7 @@ function U.Remapped(route, old, at)
   end
   -- (the stop you're on by itself, not by its number: the list may have changed more than once since)
   local cur, first = r.at or old[r.idx], old[r.first]
+  local chosen = r.chosen and r.chosen == cur
   local k = find(cur)
   if route.stops[k] ~= cur and cur then
     local bd
@@ -792,6 +854,7 @@ function U.Remapped(route, old, at)
   if at and route.stops[at] then k = at end
   r.idx, r.first = k, find(first)
   if r.phase == "run" and not r.spots and aimStop then aimStop() end
+  r.chosen = chosen and not at and route.stops[r.idx] or nil
 end
 function U.Current() return run end
 -- what the running route has to say on the button / search bar: its name, its number ("12 / 20"), how much is done (0-1), where it leads
@@ -899,7 +962,7 @@ function U.Finish(why, quiet)
 end
 
 local done
-local LINES = 12
+local LINES = 14
 local function buildDone()
   done = CreateFrame("Frame", "EyeKneedRunDone", UIParent)
   done:SetSize(380, 460)
@@ -930,6 +993,10 @@ local function buildDone()
     l.value = T.Text(l, 13, T.c.gold)
     l.value:SetPoint("TOPRIGHT", 0, 1)
     l.value:SetJustifyH("RIGHT")
+    -- (a long name ends where the number begins - T-0041)
+    l.label:SetPoint("TOPRIGHT", l.value, "TOPLEFT", -8, -3)
+    l.label:SetJustifyH("LEFT")
+    l.label:SetWordWrap(false)
     l.bar = CreateFrame("Frame", nil, l)
     l.bar:SetSize(324, 5)
     l.bar:SetPoint("BOTTOMLEFT", l.icon, "BOTTOMRIGHT", 6, -1)
@@ -991,9 +1058,12 @@ local function linesOf(r)
         fmt = function(v) return "x" .. v end, bar = e[2] / top, sound = "tick" }
     end
   end
-  if #list > 5 then L[#L + 1] = { label = "+ " .. (#list - 5) .. " more kinds of items", value = #list - 5, fmt = function() return "" end } end
-  L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_01", label = "Gold" .. (junk > 0 and " (money + grey items)" or "") ..
-    "  (" .. I.Money(math.floor(total / hrs)) .. " an hour)", value = total, fmt = I.Money, sound = "coin", gold = true }
+  if #list > 5 then L[#L + 1] = { label = "+ " .. (#list - 5) .. " more kinds of items", value = #list - 5, fmt = function() return " " end } end
+  L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_01", label = "Gold" .. (junk > 0 and " (money + grey items)" or ""), value = total, fmt = I.Money, sound = "coin", gold = true }
+  -- (on a line of its own: behind the label it ran into the amount - T-0041. Creature routes have it at the top)
+  if r.route.kind ~= "kill" then
+    L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_02", label = "Gold an hour", value = math.floor(total / hrs), fmt = I.Money, sound = "coin", gold = true }
+  end
   if worth > 0 then
     L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_02", label = "Worth at the auction house (lowest prices)", value = worth,
       fmt = I.Money, sound = "coin", gold = true }
@@ -1129,7 +1199,7 @@ local function save()
   local r = run
   if r then
     local k = { route = U.PackRoute(r.route), phase = r.phase, items = plain(r.items, 0), junk = plain(r.junk, 0), money = r.money, nodes = r.nodes, kills = r.kills,
-      lap = r.lap, visited = r.visited, idx = r.idx, first = r.first, secs = r.t0 and now() - r.t0 or nil, goals = plain(r.goals, 0), goal = r.goal, goalItem = r.goalItem, cant = {} }
+      lap = r.lap, back = r.back, chosen = r.chosen and r.chosen == r.route.stops[r.idx] or nil, visited = r.visited, idx = r.idx, first = r.first, secs = r.t0 and now() - r.t0 or nil, goals = plain(r.goals, 0), goal = r.goal, goalItem = r.goalItem, cant = {} }
     for i, st in ipairs(r.route.stops) do if r.cantReach[st] then k.cant[#k.cant + 1] = i end end
     out.run = k
   end
@@ -1149,7 +1219,7 @@ local function restoreRun(k)
   local n = #route.stops
   local function at(i) i = tonumber(i) or 1; return i >= 1 and i <= n and i or 1 end
   local r = { route = route, phase = k.phase == "run" and "run" or "travel", items = k.items or {}, junk = k.junk or {}, money = k.money or 0, nodes = k.nodes or 0,
-    kills = k.kills or 0, seen = {}, lap = k.lap or 0, visited = k.visited or 0, idx = at(k.idx), first = at(k.first), cantReach = {},
+    kills = k.kills or 0, seen = {}, lap = k.lap or 0, back = k.back, visited = k.visited or 0, idx = at(k.idx), first = at(k.first), cantReach = {},
     goals = type(k.goals) == "table" and #k.goals > 0 and k.goals or nil, goalItem = k.goalItem or route.item }
   r.goal = r.goals and k.goal or nil
   for _, i in ipairs(k.cant or {}) do if route.stops[i] then r.cantReach[route.stops[i]] = true end end
@@ -1163,6 +1233,7 @@ local function restoreRun(k)
     if d and d <= START_R then begin() else U.LeadToStart() end
   else
     r.at = route.stops[r.idx]
+    r.chosen = k.chosen and r.at or nil
     followSpots(r)
     if not r.spots then aimStop() end
     I:Print(("Your route goes on: |cffe0b04a%s|r, %s so far.%s"):format(route.zone, clock(elapsed(r)), r.goal and (" Goal: " .. goalsText(r) .. ".") or ""))
