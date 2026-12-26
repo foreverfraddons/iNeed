@@ -340,6 +340,7 @@ function U.ToDungeon(route)
   I:Go({ key = "dng:" .. route.dungeon .. (route.door and (":" .. route.door) or ""), name = route.zoneName .. " (entrance)", pt = R.Pt(route, 1), sure = true }, "guide", true)
 end
 function U.Ask(route)
+  route = R.Real(route)
   if not route then return end
   if route.dungeon then return U.ToDungeon(route) end
   if not ask then buildAsk() end

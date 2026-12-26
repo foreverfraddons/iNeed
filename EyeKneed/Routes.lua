@@ -292,7 +292,7 @@ local named
 local PREFIX = { "Ooze Covered ", "Poor ", "Small ", "Rich ", "Hakkari " }
 function R.NamedNodes()
   if named then return named end
-  named = {}
+  local named_ = {}
   local db = DB()
   local byName = {}
   for id, it in pairs(db.item or {}) do
@@ -316,12 +316,13 @@ function R.NamedNodes()
         item = base .. " Ore"
       end
       for _, id in ipairs(byName[item] or {}) do
-        local l = named[id]
-        if not l then l = {}; named[id] = l end
+        local l = named_[id]
+        if not l then l = {}; named_[id] = l end
         l[#l + 1] = obj
       end
     end
   end
+  named = named_
   return named
 end
 -- items with a route of nodes (for the search's item list)
@@ -409,6 +410,7 @@ local function spotsOf(key)
   for _, g in ipairs(DB().spw[key] or {}) do
     local inst = g[1]
     if w[inst] then
+      I.Tick()
       for j = 2, #g - 1, 2 do
         local z = R.ZoneAt(inst, g[j], g[j + 1])
         if z then c[#c + 1] = { g[j], g[j + 1], z } end
@@ -470,6 +472,7 @@ function R.Tour(stops, cost)
   local left, tour = {}, { stops[first] }
   for k, s in ipairs(stops) do if k ~= first then left[#left + 1] = s end end
   while #left > 0 do
+    I.Tick()
     local cur, bi, bd = tour[#tour], 1, nil
     for k, s in ipairs(left) do
       local d = dist(cur, s)
@@ -481,6 +484,7 @@ function R.Tour(stops, cost)
   for _ = 1, 40 do
     local better = false
     for a = 1, n - 2 do
+      I.Tick()
       for b = a + 2, (a == 1) and n - 1 or n do
         local A, B, Cc, Dd = tour[a], tour[a + 1], tour[b], tour[b % n + 1]
         if dist(A, Cc) + dist(B, Dd) < dist(A, B) + dist(Cc, Dd) - 0.01 then
@@ -527,6 +531,7 @@ local function camps(pts)
     local best, bw
     for i, p in ipairs(pts) do
       if not used[i] then
+        if i % 10 == 0 then I.Tick() end
         local _, w = around(p[1], p[2])
         if not bw or w > bw then best, bw = i, w end
       end
@@ -832,6 +837,13 @@ function R.RefineList(list)
       if not j then self:Hide(); return end
       if not j.co then
         if j.route.meshed then table.remove(refJobs, 1); return end
+        -- (its list isn't looked at any more: later, when it is again. A route that is started is worked out by R.Finish)
+        local w = R.Window and R.Window()
+        if not (w and w:IsShown() and w.item == j.route.item) then
+          for k = #refJobs, 1, -1 do if refJobs[k].list == j.list then table.remove(refJobs, k) end end
+          refLists[j.list] = nil
+          return
+        end
         j.co = coroutine.create(function() return R.Refine(j.route) end)
       end
       if I.Nav and I.Nav.SliceStart then I.Nav.SliceStart() end
@@ -1117,7 +1129,15 @@ function R.Build(item, extra)
     for _, k in ipairs({ 7146, 6893, 12382, 18249 }) do keys = keys .. (EverArrow.DoorLocked({ key = k }) and "0" or "1") end
   end
   local ck = table.concat(items, "+") .. ":" .. lv .. ":" .. keys
-  if routeCache[ck] then return routeCache[ck] end
+  -- (for a row of the search: with what's loaded, and no walking distances - those are for a route you want, see RefineList)
+  -- (in a fight it can't be loaded either: not kept as the real list)
+  if not D.light then D:Full() end
+  local light = not rawget(_G, "ForeverDBFull")
+  if light then ck = ck .. "~" end
+  if routeCache[ck] then
+    if not D.light then R.RefineList(routeCache[ck]) end
+    return routeCache[ck]
+  end
   local srcs = R.Sources(item)
   if #items > 1 and GATHER_KINDS[srcs.kind] then
     local seen = {}
@@ -1292,8 +1312,9 @@ function R.Build(item, extra)
       end
     end
     table.sort(out, function(a, b) return a.score > b.score end)
+    if light then for _, r in ipairs(out) do r.light = true end end
     routeCache[ck] = out
-    R.RefineList(out)
+    if not D.light then R.RefineList(out) end
     return out
   end
   for _, e in ipairs(order) do
@@ -1341,9 +1362,24 @@ function R.Build(item, extra)
   end
   handSet(out)
   table.sort(out, function(a, b) return a.score > b.score end)
+  if light then for _, r in ipairs(out) do r.light = true end end
   routeCache[ck] = out
-  R.RefineList(out)
+  if not D.light then R.RefineList(out) end
   return out
+end
+-- a route from a search row, wanted now: the same one from the full data
+function R.Real(route)
+  if not (route and route.light) then return route end
+  local list = R.Build(route.item)
+  for _, r in ipairs(list) do if r.id == route.id then return r end end
+  -- (not in it any more: the nearest one in that zone, else the nearest that isn't a dungeon - and said when it's another zone)
+  list = R.Ordered(list, D:PlayerPos())
+  local best
+  for _, r in ipairs(list) do if r.area == route.area then return r end end
+  for _, r in ipairs(list) do if not best and (route.dungeon or not r.dungeon) then best = r end end
+  best = best or list[1] or route
+  if best.zone ~= route.zone then I:Print(("With the full data the best place for %s is %s, not %s."):format(itemName(route.item), tostring(best.zone), tostring(route.zone))) end
+  return best
 end
 -- (a quick yes / no from the everyday data, for the search list - the full data loads when a route is wanted)
 local hasCache = {}
@@ -1353,6 +1389,7 @@ function R.Has(item)
   return v
 end
 function R.Forget() wipe(routeCache); wipe(hasCache) end
+I:On("IN_FULL_LOADED", function() R.Forget() end)
 I:On("PLAYER_LEVEL_UP", function() R.Forget() end)
 
 -- what else you could gather along a route: other veins / herbs with spots in its zone, most first

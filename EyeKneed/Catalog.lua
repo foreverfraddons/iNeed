@@ -1671,9 +1671,11 @@ function C.Gone(id)
   return v
 end
 local function buildNames()
-  names, items = {}, {}
+  local names, items, k = {}, {}, 0          -- (handed over whole at the end: a search in between doesn't see half of it)
+  local function tick() k = k + 1; if k % 40 == 0 then I.Tick() end end
   local DB = D.db
   for id, n in pairs(DB.npc) do
+    tick()
     local f = DB.nfac and DB.nfac[id]
     if n[1] and (n[2] or f) and (f == nil or f:find(I.player.faction, 1, true)) and not junk(n[1], n[2])
       and (DB.spw["c" .. id] or (DB.spm and DB.spm["c" .. id])) and not C.Gone(id) then
@@ -1683,15 +1685,18 @@ local function buildNames()
   -- items you can buy, and items that drop from creatures with a known spot (their Farm row - Routes.lua)
   local seen = {}
   for id in pairs(D:VendorTable()) do
+    tick()
     local it = DB.item and DB.item[id]
     if it and it[1] and C.Sold(id) then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
   end
   for id in pairs(DB.drop or {}) do
+    tick()
     local it = not seen[id] and DB.item and DB.item[id]
     if it and it[1] and dropper(DB, id) then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
   end
   -- what recipes make (bars, cloth, transmutes ...)
   for _, id in pairs(DB.smake or {}) do
+    tick()
     local it = type(id) == "number" and not seen[id] and DB.item and DB.item[id]
     if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
   end
@@ -1709,9 +1714,20 @@ local function buildNames()
       if it and it[1] then items[#items + 1] = { it[1]:lower(), id }; seen[id] = true end
     end
   end
+  return names, items
+end
+-- the names to search in, got ready while the box is clicked into: a search that comes before that waits for the rest
+local naming
+function C:Ready()
+  if names or naming or not (D.db and debugprofilestop) then return end
+  naming = I.Slice(function() local a, b = buildNames(); names, items = a, b end, function() naming = nil end, true)
+end
+local function needNames()
+  if naming then naming:Finish() end
+  if not names then names, items = buildNames() end
 end
 -- (the full data came in: the item names again, with every recipe's reagents)
-I:On("IN_FULL_LOADED", function() names, items = nil, nil end)
+I:On("IN_FULL_LOADED", function() if naming then naming:Stop(); naming = nil end names, items = nil, nil end)
 -- how well `hay` answers the words; nil = not at all
 local function score(hay, words, whole)
   local s = 0
@@ -1837,7 +1853,7 @@ function C:Search(text, limit)
     if s then hits[#hits + 1] = { e, s + (e.quick and not e.plain and 6 or 0) + (e.rank and 3 or 0) + (e.prof and 1 or 0) + 2 } end
   end
   if #whole >= 3 then
-    if not names then buildNames() end
+    needNames()
     for _, it in ipairs(items) do
       local s = score(it[1], words, whole)
       if s then hits[#hits + 1] = { { item = it[2] }, s + 0.5 } end

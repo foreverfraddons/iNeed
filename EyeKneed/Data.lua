@@ -27,6 +27,7 @@ local fullTried
 function D:Full(quiet)
   local f = rawget(_G, "ForeverDBFull")
   if type(f) == "table" then return f end
+  if D.light then return nil end          -- (only typing or looking: not worth the pause - it's loaded once a route or recipe is wanted)
   if fullTried or (InCombatLockdown and InCombatLockdown()) then return nil end
   fullTried = true
   if not quiet then I:Print("Loading ForeverDB's full data (once a session)...") end

@@ -78,8 +78,14 @@ end
 local cdList
 function K.CooldownSpells()
   if cdList then return cdList end
-  cdList = {}
   local f = D:Full(true)
+  if not f and D.light then                 -- (the full data isn't in yet: the ones this character has been seen with)
+    local out = {}
+    for spell in pairs(I.char and I.char.cds or {}) do out[#out + 1] = spell end
+    table.sort(out)
+    return out
+  end
+  cdList = {}
   local sp = f and f.spell
   if not sp then return cdList end
   for spell in pairs(D.db.sla or {}) do
@@ -526,7 +532,7 @@ function K.MakeQuery(item)
         for _, rg in ipairs(K.Reagents(spell)) do parts[#parts + 1] = rg[2] .. " " .. itemName(rg[1]) end
         local cd = K.CooldownOf(spell)
         out[#out + 1] = { key = "make:" .. spell, make = spell, name = K.Name(spell), sub = K.Prof(spell), sure = true, tags = {},
-          lines = { table.concat(parts, ", ") }, note = (#parts > 0 and table.concat(parts, ", ") or "materials not known") ..
+          lines = { table.concat(parts, ", ") }, note = (#parts > 0 and table.concat(parts, ", ") or rawget(_G, "ForeverDBFull") and "materials not known" or "click to see the materials") ..
             (cd and ("  -  " .. K.Dur(cd) .. " cooldown") or "") }
       end
       return out

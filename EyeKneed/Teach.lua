@@ -115,6 +115,7 @@ local function gameTip(tt, ref, id, name)
   if not set or (tt:NumLines() or 0) == 0 then tt:SetText(name or "", 1, 0.82, 0) end
   tt:AddLine(" ")
 end
+I.Teach.GameTip = gameTip
 local function spellTip(tt, e)
   local it = e.it
   gameTip(tt, "spell", it.id, it.plain)

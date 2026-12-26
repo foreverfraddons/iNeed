@@ -6,7 +6,7 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.71"
-I.REV = 90
+I.REV = 91
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- an item's name, link, ... (WoW Forever has it in C_Item only: the old global is gone)
@@ -63,6 +63,48 @@ ev:SetScript("OnEvent", function(_, event, ...) I:Fire(event, ...) end)
 
 function I.After(sec, fn)
   if C_Timer and C_Timer.After then C_Timer.After(sec, fn) else fn() end
+end
+-- work in small bites (user 2026-12-26: "The game is also lagging REALLY bad when I search anything up"): fn runs a few ms a frame - it
+-- calls I.Tick() where it can pause (never inside a pcall or a sort). j = I.Slice(fn, done): done(ok) at the end; j:Finish() = the rest at
+-- once; j:Stop(). light: nothing in it may load the full database (D:Full).
+local jobs, jobFrame, active, since = {}, nil, nil, 0
+local SLICE = 4
+local function clock() return debugprofilestop and debugprofilestop() or 0 end
+function I.Tick()
+  if active and not active.whole and coroutine.running() == active.co and clock() - since > SLICE then coroutine.yield() end
+end
+-- (nothing more this frame)
+function I.Pause() if active and not active.whole and coroutine.running() == active.co then coroutine.yield() end end
+local function step(j)
+  local was, light = active, I.Data and I.Data.light
+  active, since = j, clock()
+  if I.Data then I.Data.light = j.light or light end
+  local ok, err = coroutine.resume(j.co)
+  if I.Data then I.Data.light = light end
+  active = was
+  if ok and coroutine.status(j.co) ~= "dead" then return end
+  j.over = true
+  for k = #jobs, 1, -1 do if jobs[k] == j then table.remove(jobs, k) end end
+  if not ok then I:Debug("background work: " .. tostring(err)) end
+  if j.done then j.done(ok) end
+end
+function I.Slice(fn, done, light)
+  local j = { co = coroutine.create(fn), done = done, light = light }
+  function j:Finish() self.whole = true; while not self.over do step(self) end end
+  function j:Stop() self.over = true; for k = #jobs, 1, -1 do if jobs[k] == self then table.remove(jobs, k) end end end
+  jobs[#jobs + 1] = j
+  if not jobFrame then
+    jobFrame = CreateFrame("Frame")
+    jobFrame:SetScript("OnUpdate", function(s)
+      if #jobs == 0 then s:Hide() return end
+      -- (one bite a frame, whoever's turn it is)
+      local k = table.remove(jobs, 1)
+      jobs[#jobs + 1] = k
+      step(k)
+    end)
+  end
+  jobFrame:Show()
+  return j
 end
 -- run fn once, `sec` after the first call with this key
 local pending = {}

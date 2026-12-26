@@ -39,28 +39,38 @@ local view = { mode = "root", list = {}, offset = 0, query = nil }
 local candCache = {}            -- query id -> { list, at }
 
 -- ------------------------------------------------------------------ data for the rows
+-- typing and looking at the list never loads the full database (D:Full); errors come out as ever
+local function lightly(fn, ...)
+  local was = D.light
+  D.light = true
+  local ok, a = pcall(fn, ...)
+  D.light = was
+  if not ok then error(a, 0) end
+  return a
+end
 local function cands(qr)
   local now = GetTime and GetTime() or 0
   local e = candCache[qr.id]
   if e and now - e.at < 4 then return e.list end
   local here = D:PlayerPos()
-  local ok, list = pcall(qr.find, here)
+  local ok, list = pcall(lightly, qr.find, here)
   if not ok then I:Debug(list); list = {} end
   candCache[qr.id] = { list = list, at = now }
   return list
 end
-local function where(c, noZone)
+-- (lazy: how long it takes to a far place isn't worked out here - up to 0.1 s each; c.eta = nil until it is, see fill)
+local function where(c, noZone, lazy)
   -- (a recipe / a cooldown: nowhere to go - what it is and its note)
   if not c.pt then return (c.sub or "") .. (c.note and ("  -  " .. c.note) or "") end
   local parts = {}
   local z = not noZone and D:ZoneName(c.pt)
   if z then parts[#parts + 1] = z end
   if c.far then
-    if c.eta == nil then
+    if c.eta == nil and not lazy then
       local here = D:PlayerPos()
       c.eta = here and I.Travel:Estimate(here, c.pt) or false
     end
-    parts[#parts + 1] = c.eta and ("about " .. I.Time(c.eta) .. " away") or "far away"
+    if c.eta ~= nil then parts[#parts + 1] = c.eta and ("about " .. I.Time(c.eta) .. " away") or "far away" end
   elseif c.dist then
     parts[#parts + 1] = I.Yards(c.dist)
   end
@@ -77,7 +87,7 @@ local function rebuild()
   view.quick = false
   if view.mode == "cands" and view.query then
     for _, c in ipairs(cands(view.query)) do
-      list[#list + 1] = { title = who(c), l1 = where(c), icon = view.query.icon, cand = c }
+      list[#list + 1] = { title = who(c), l1 = where(c, nil, true), icon = view.query.icon, cand = c }
     end
   elseif view.mode == "favs" and I.Shop then
     for _, qr in ipairs(I.Shop.FavQueries()) do list[#list + 1] = { title = qr.label, icon = qr.icon, query = qr } end
@@ -108,11 +118,17 @@ local function shopping(e)
   return qr ~= nil and (qr.id == "food" or qr.itemID ~= nil)
 end
 -- ------------------------------------------------------------------ painting
-local function tipFor(r)
+local function tipNow(r)
   local e = r.entry
   if not e then return end
   GameTooltip:SetOwner(r, "ANCHOR_RIGHT")
-  GameTooltip:AddLine((e.query and e.query.label) or (e.cand and e.cand.name) or "", T.c.gold[1], T.c.gold[2], T.c.gold[3])
+  -- (user 2026-12-26: "when hovering over an item in the list show the items tooltip" - the game's own, what we know about it below)
+  local item = e.query and e.query.itemID
+  if item and I.Teach and I.Teach.GameTip then
+    I.Teach.GameTip(GameTooltip, "item", item, e.query.label)
+  else
+    GameTooltip:AddLine((e.query and e.query.label) or (e.cand and e.cand.name) or "", T.c.gold[1], T.c.gold[2], T.c.gold[3])
+  end
   local qr = e.query or view.query
   if qr and qr.info then
     local ok, lines = pcall(qr.info)
@@ -139,6 +155,26 @@ local function tipFor(r)
   if c or e.query then GameTooltip:AddLine("Right-click: more" .. (e.query and " (favourite, shopping list, other choices nearby)" or ""), 0.6, 0.6, 0.6) end
   GameTooltip:Show()
 end
+local function tipFor(r) lightly(tipNow, r) end
+-- an item the game hasn't seen yet fills its tooltip in a moment later, without our lines: put together again then (a few times at most)
+local tipAgain = { row = nil, left = 0 }
+local function hoverTip(r)
+  tipAgain.row, tipAgain.left, tipAgain.title = r, 3, r.entry and r.entry.title
+  tipFor(r)
+end
+local function tipFresh()
+  local r = tipAgain.row
+  if not r or tipAgain.left <= 0 or tipAgain.due then return end
+  tipAgain.due = true
+  I.After(0.05, function()
+    tipAgain.due = nil
+    local e = r.entry
+    if tipAgain.row ~= r or not (e and e.query and e.query.itemID) or not r:IsVisible() or not GameTooltip:IsShown() or not GameTooltip:IsOwned(r) then return end
+    tipAgain.left = tipAgain.left - 1
+    tipFor(r)
+  end)
+end
+for _, ev in ipairs({ "TOOLTIP_DATA_UPDATE", "GET_ITEM_INFO_RECEIVED" }) do I:On(ev, tipFresh) end
 -- a row with buttons of its own (a farming route: "Routes" / "Start")
 local function custom(entry)
   if not entry then return nil end
@@ -153,63 +189,142 @@ local function custom(entry)
         fn = function(cc) if cc and cc.route and I.Run then I.Run.Ask(cc.route) end end } }
   end
 end
-local function paint()
+-- a row's texts, from the nearest one of its query (or the one it is)
+local function words(e)
+  local c = e.cand
+  if not c then return end
+  if not e.query then e.l1 = where(c, nil, true) return end
+  e.l0 = who(c)
+  e.l1 = where(c, nil, true)
+  -- (a note - "Safe for: ..." - has the last line with the distance: the zone is already in the line above)
+  if c.note and c.noteInRoot then e.l1 = where(c, true, true) .. "  -  " .. c.note end
+  -- (an anvil is an anvil: no name under the title - where it is, then its note)
+  if e.query.bare then e.l0 = where(c, nil, true); e.l1 = c.note or "" end
+end
+local function known(e, l) e.cand = l[1] or false; e.n = #l; words(e) end
+-- needed now (clicked, Enter): not later
+local function ready(e)
+  if e and e.query and (e.cand == nil or e.old) then e.old = nil; known(e, cands(e.query)) end
+  return e
+end
+local function paintRow(i)
+  local r = rows[i]
+  local e = view.list[view.offset + i]
+  r.entry = e
+  if not e then r:Hide() return end
+  local c = e.cand
+  r.icon:SetTexture(e.icon)
+  r.title:SetText(e.title)
+  if e.query then
+    r.l0:SetText(c and e.l0 or c == false and ("|cff" .. T.HEX.dim .. "Nothing known" .. ((e.n or 0) == 0 and "" or " nearby") .. "|r") or "")
+    r.l1:SetText(c and e.l1 or "")
+  else
+    r.l0:SetText(e.l1 or "")
+    -- the third line: its note ("Safe for: ..."), else its first detail
+    r.l1:SetText((c and (c.note or (c.lines and c.lines[1]))) or "")
+  end
+  -- (compact: just how far it is, beside the title)
+  if look().compact then
+    local s = ""
+    if c then
+      if c.far then s = c.eta and I.Time(c.eta) or c.eta == false and "far" or "" elseif c.dist then s = I.Yards(c.dist) end
+    end
+    r.l1:SetText(s)
+  end
+  r.way:SetShown(c and true or false)
+  r.guide:SetShown(c and true or false)
+  -- (a farming route's own buttons: Routes / Start)
+  local b = custom(e)
+  r.way.label:SetText(b and b.way.label or "Waypoint")
+  r.guide.label:SetText(b and b.guide.label or "Guide me")
+  r.way.tip = b and b.way.tip or r.way.tipDefault
+  r.guide.tip = b and b.guide.tip or r.guide.tipDefault
+  r.way.ic:SetTexture(I.MEDIA .. (b and "route" or "pin"))
+  r.guide.ic:SetTexture(I.MEDIA .. (b and "play" or "arrow"))
+  r.mark:SetShown(view.sel == view.offset + i)
+  r:Show()
+end
+-- the nearest one of every row you can see, one after the other, a few ms a frame - never while a letter is being typed; then how long
+-- it takes to the far ones, one a frame, once the typing has stopped
+local filler, filling
+local REST = 0.3
+local function fillRow(i)
+  paintRow(i)
+  local r = rows[i]
+  if tipAgain.row == r and GameTooltip:IsShown() and GameTooltip:IsOwned(r) then tipFor(r) end
+end
+local function fill()
+  if filler then return end
+  filler = I.Slice(function()
+    while menu and menu:IsShown() do
+      local at, far
+      for i = 1, ROWS do
+        local e = rows[i]:IsShown() and rows[i].entry
+        if e and e.query and (e.cand == nil or e.old) and not at then at = i end
+        if e and e.cand and e.cand.pt and e.cand.far and (e.cand.eta == nil or e.cand.again) and not far then far = i end
+      end
+      if at then
+        local e = rows[at].entry
+        filling = e
+        local list = e.query.find(D:PlayerPos())
+        filling = nil
+        -- (the times known from before stay until they're worked out again)
+        local was = candCache[e.query.id]
+        if was then
+          local eta = {}
+          for _, c in ipairs(was.list) do if c.key and c.eta ~= nil then eta[c.key] = c.eta end end
+          for _, c in ipairs(list) do if c.far and c.eta == nil and c.key and eta[c.key] ~= nil then c.eta, c.again = eta[c.key], true end end
+        end
+        candCache[e.query.id] = { list = list, at = GetTime and GetTime() or 0 }
+        e.old = nil
+        known(e, list)
+        if rows[at].entry == e then fillRow(at) end
+        I.Tick()
+      elseif far then
+        I.Pause()
+        if (GetTime and GetTime() or 0) - (view.typed or 0) >= REST and menu:IsShown() then
+          local e = rows[far].entry
+          local c = e and e.cand
+          if c and c.pt and c.far and (c.eta == nil or c.again) then
+            local here = D:PlayerPos()
+            local ok, t = pcall(I.Travel.Estimate, I.Travel, here, c.pt)
+            c.eta, c.again = here and ok and t or false, nil
+            words(e)
+            fillRow(far)
+          end
+        end
+      else return end
+    end
+  end, function(ok)
+    filler = nil
+    -- (one that failed has nothing to show; the others go on)
+    if not ok then
+      local e = filling
+      filling = nil
+      if e then e.old = nil; known(e, {}); M.Paint() end
+    end
+  end, true)
+end
+local function paintAll()
   if not (menu and menu:IsShown()) then return end
   local list = view.list
   local shown = math.min(ROWS, #list)
+  local open = false
   for i = 1, ROWS do
-    local r = rows[i]
     local e = list[view.offset + i]
-    r.entry = e
-    if e then
-      -- (the nearest one of a query: worked out only for the rows you can see)
-      if e.query and e.cand == nil then
-        local l = cands(e.query)
-        e.cand = l[1] or false
-        e.n = #l
-        if e.cand then
-          e.l0 = who(e.cand)
-          e.l1 = where(e.cand)
-          -- (a note - "Safe for: ..." - has the last line with the distance: the zone is already in the line above)
-          if e.cand.note and e.cand.noteInRoot then e.l1 = where(e.cand, true) .. "  -  " .. e.cand.note end
-          -- (an anvil is an anvil: no name under the title - where it is, then its note)
-          if e.query.bare then e.l0 = where(e.cand); e.l1 = e.cand.note or "" end
-        end
-      end
-      local c = e.cand
-      r.icon:SetTexture(e.icon)
-      r.title:SetText(e.title)
-      if e.query then
-        r.l0:SetText(c and e.l0 or ("|cff" .. T.HEX.dim .. "Nothing known" .. ((e.n or 0) == 0 and "" or " nearby") .. "|r"))
-        r.l1:SetText(c and e.l1 or "")
-      else
-        r.l0:SetText(e.l1 or "")
-        -- the third line: its note ("Safe for: ..."), else its first detail
-        r.l1:SetText((c and (c.note or (c.lines and c.lines[1]))) or "")
-      end
-      -- (compact: just how far it is, beside the title)
-      if look().compact then
-        local s = ""
-        if c then
-          if c.far then s = (c.eta and I.Time(c.eta)) or "far" elseif c.dist then s = I.Yards(c.dist) end
-        end
-        r.l1:SetText(s)
-      end
-      r.way:SetShown(c and true or false)
-      r.guide:SetShown(c and true or false)
-      -- (a farming route's own buttons: Routes / Start)
-      local b = custom(e)
-      r.way.label:SetText(b and b.way.label or "Waypoint")
-      r.guide.label:SetText(b and b.guide.label or "Guide me")
-      r.way.tip = b and b.way.tip or r.way.tipDefault
-      r.guide.tip = b and b.guide.tip or r.guide.tipDefault
-      r.way.ic:SetTexture(I.MEDIA .. (b and "route" or "pin"))
-      r.guide.ic:SetTexture(I.MEDIA .. (b and "play" or "arrow"))
-      r.mark:SetShown(view.sel == view.offset + i)
-      r:Show()
-    else
-      r:Hide()
+    if e and e.query and e.cand == nil then
+      -- (known a moment ago: shown right away, and looked up again if it's older)
+      local k = candCache[e.query.id]
+      if k then known(e, k.list); e.old = (GetTime and GetTime() or 0) - k.at >= 4 or nil end
     end
+    if e and ((e.query and (e.cand == nil or e.old)) or (e.cand and e.cand.pt and e.cand.far and e.cand.eta == nil)) then open = true end
+    paintRow(i)
+  end
+  if open then fill() end
+  -- (scrolled or typed on under the cursor: the tooltip goes along)
+  local r = tipAgain.row
+  if r and GameTooltip:IsShown() and GameTooltip:IsOwned(r) then
+    if not (r:IsShown() and r.entry) then GameTooltip:Hide() elseif r.entry.title ~= tipAgain.title then hoverTip(r) end
   end
   for i = ROWS + 1, MAXROWS do if rows[i] then rows[i].entry = nil; rows[i]:Hide() end end
   -- the head of the "other choices" view: back, what it is, what it needs
@@ -275,12 +390,17 @@ function M.PaintStars(on)
     end
   end
 end
-local function refresh() rebuild(); paint() end
-M.Refresh = function() if menu and menu:IsShown() then candCache = {}; refresh() end end
+local function paint() lightly(paintAll) end
+M.Paint = paint
+local function refresh() lightly(rebuild); paint() end
+-- (everything looked up again, what was known stays on the screen until then)
+local function stale() for _, k in pairs(candCache) do k.at = -1e9 end end
+M.Refresh = function() if menu and menu:IsShown() then stale(); refresh() end end
+I:On("IN_FULL_LOADED", stale)
 
 -- ------------------------------------------------------------------ building
 local function go(entry, mode)
-  local c = entry and entry.cand
+  local c = entry and ready(entry).cand
   if not c then return end
   local b = custom(entry)
   if b then
@@ -373,13 +493,13 @@ local function makeRow(i)
   r.guide.tip = "Guide me: the fastest way there, one step at a time - flight paths, zeppelins and boats, your hearthstone."
   r.way.tipDefault, r.guide.tipDefault = r.way.tip, r.guide.tip
   layoutRow(r)
-  r:SetScript("OnEnter", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)); tipFor(s) end)
-  r:SetScript("OnLeave", function(s) T.SetBorderColor(s, T.rgba(T.c.line)); GameTooltip:Hide() end)
+  r:SetScript("OnEnter", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)); hoverTip(s) end)
+  r:SetScript("OnLeave", function(s) T.SetBorderColor(s, T.rgba(T.c.line)); tipAgain.row = nil; GameTooltip:Hide() end)
   r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   r:SetScript("OnClick", function(s, button)
     local e = s.entry
     if not e then return end
-    local c = e.cand or nil
+    local c = ready(e).cand or nil
     local others = e.query and function() view.mode, view.query, view.offset = "cands", e.query, 0; refresh() end or nil
     -- right-click: everything you can do with this one
     if button == "RightButton" then
@@ -721,7 +841,7 @@ local function makeSearch(parent, name)
   box.hint:SetPoint("RIGHT", -6, 0)
   box.hint:SetWordWrap(false)
   box.hint:SetText("I need...  (type to search)")
-  box:SetScript("OnEditFocusGained", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)) end)
+  box:SetScript("OnEditFocusGained", function(s) T.SetBorderColor(s, T.rgba(T.c.accent)); C:Ready() end)
   box:SetScript("OnEditFocusLost", function(s) T.SetBorderColor(s, T.rgba(T.c.line)); s:HighlightText(0, 0) end)
   return box, star
 end
@@ -737,7 +857,7 @@ local function goPicked()
   catchUp()
   local e = view.list[view.sel or 1]
   if not e then return false end
-  if e.cand == nil and e.query then e.cand = cands(e.query)[1] or false end
+  ready(e)
   if e.cand then go(e, "waypoint") return true end
   if e.query and e.query.open then M:Close(); e.query.open() return true end      -- (a row with a window of its own)
   return false
@@ -794,6 +914,7 @@ local function buildMenu()
     if t == s.last then return end
     s.last = t
     view.mode, view.query, view.offset = "root", nil, 0
+    view.typed = GetTime and GetTime() or 0
     I.Throttle("search", 0.15, refresh)
   end)
   box:SetScript("OnEscapePressed", function(s)
@@ -1576,7 +1697,7 @@ local function buildBar()
   end)
   box:HookScript("OnEditFocusGained", function()
     cover:Hide()
-    I.After(0, function() C:Build() end)          -- (ForeverDB is loaded now, not at the first letter)
+    I.After(0, function() if C:Build() then C:Ready() end end)          -- (ForeverDB is loaded now, not at the first letter)
   end)
   box:HookScript("OnEditFocusLost", function() cover:Show() end)
   box:SetScript("OnTextChanged", function(s)
@@ -1596,6 +1717,7 @@ local function buildBar()
       return
     end
     view.mode, view.query, view.offset = "root", nil, 0
+    view.typed = GetTime and GetTime() or 0
     I.Throttle("search", 0.15, refresh)
   end)
   -- the list on the bar, for what stands in the box (a key can come before the box says that its text changed)
