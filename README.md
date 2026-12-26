@@ -1,5 +1,7 @@
 # EyeKneed
 
+> **All rights reserved.** You may install EyeKneed and use it for your own play. Copying, changing or reusing its code, designs, artwork or texts, or uploading it anywhere else, is not allowed without written permission. See [LICENSE](LICENSE). Parts made by others stay under their own licences, listed there.
+
 A World of Warcraft: Forever addon - one button for "I need...": repairs, food and water, an innkeeper,
 a flight master, your trainers, profession trainers, anvils, forges and more. EverArrow leads you there
 (the way round walls and up stairs, flights, boats, hearthstone, the arrow and the map line) - it ships in
