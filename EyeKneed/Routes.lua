@@ -990,12 +990,16 @@ function R.HandKey(route)
   table.sort(items)
   return table.concat(items, "+") .. ":" .. route.area .. ":" .. (route.part or 1), table.concat(items, "+") .. ":" .. route.area .. ":"
 end
+function R.Everyone() return (DB() or {}).froute or {} end
 local function handEntries(prefix)
   local out = {}
-  for _, src in ipairs({ DB().froute or {}, EyeKneedCollect and type(EyeKneedCollect.froute) == "table" and EyeKneedCollect.froute or {} }) do
+  local own = type(EyeKneedCollect) == "table" and EyeKneedCollect or {}
+  -- (redits: a tester's own changes, only on his account until they're approved - Editor.lua. They count before anything else)
+  local mine = type(own.redits) == "table" and I.Editor and I.Editor.May() and own.redits or {}
+  for _, src in ipairs({ DB().froute or {}, type(own.froute) == "table" and own.froute or {}, mine }) do
     for k, e in pairs(src) do
-      if type(k) == "string" and k:sub(1, #prefix) == prefix and type(e) == "table" then
-        if not out[k] or (tonumber(e.t) or 0) >= (tonumber(out[k].t) or 0) then out[k] = e end
+      if type(k) == "string" and k:sub(1, #prefix) == prefix and type(e) == "table" and not e.gone then
+        if src == mine or not out[k] or (tonumber(e.t) or 0) >= (tonumber(out[k].t) or 0) then out[k] = e end
       end
     end
   end

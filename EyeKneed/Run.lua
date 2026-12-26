@@ -854,7 +854,9 @@ function U.Remapped(route, old, at)
   if at and route.stops[at] then k = at end
   r.idx, r.first = k, find(first)
   if r.phase == "run" and not r.spots and aimStop then aimStop() end
-  r.chosen = chosen and not at and route.stops[r.idx] or nil
+  -- (`at` = the point an edit goes on with: still the one you picked when it stands where that one did)
+  local st = route.stops[r.idx]
+  r.chosen = chosen and st and (not at or (math.abs(st.x - cur.x) < 0.5 and math.abs(st.y - cur.y) < 0.5)) and st or nil
 end
 function U.Current() return run end
 -- what the running route has to say on the button / search bar: its name, its number ("12 / 20"), how much is done (0-1), where it leads
@@ -1211,7 +1213,7 @@ local function save()
   I.char.trip = (out.run or out.go or out.farm) and out or nil
 end
 U.Save = save
-I:On("PLAYER_LOGOUT", function() local ok = pcall(save); if not ok and I.char then I.char.trip = nil end end)
+I:On("PLAYER_LOGOUT", function() if I.Editor then pcall(I.Editor.Suspend) end; local ok = pcall(save); if not ok and I.char then I.char.trip = nil end end)
 
 local function restoreRun(k)
   if not U.GoodRoute(k.route) then return false end
