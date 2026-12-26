@@ -1383,7 +1383,7 @@ local function buildSettings()
   form.dropdown("Scan it when you open it", ONOFF, function() return I.db.ahscan ~= false end, function(id) I.db.ahscan = id end)
   form.dropdown("Prices in item tooltips", ONOFF, function() return I.db.ahtip ~= false end, function(id) I.db.ahtip = id end)
   form.y = form.y - 4
-  form.button("Replay the tour", function() f:Hide(); if I.Intro then I.Intro:Start() end end)
+  form.button("Show the guide again", function() f:Hide(); if I.Intro then I.Intro:Start() end end)
   form.button("Reset the look", function()
     local lk2 = I.db.look
     lk2.theme, lk2.alpha, lk2.border, lk2.square, lk2.compact = "classic", 1, "theme", false, false
@@ -1437,9 +1437,10 @@ openList = function(text, how)
   menu:Show()
   if not how.typing then setText(menu.search, text or "") end
   refresh()
-  if text and text ~= "" then menu.search:SetFocus() end
+  if text and text ~= "" and not how.quiet then menu.search:SetFocus() end
 end
-function M:Open(text) openList(text) end
+-- (quiet: the cursor isn't taken - somebody may be typing in the chat)
+function M:Open(text, quiet) openList(text, quiet and { quiet = true } or nil) end
 function M:Close()
   if not menu then return end
   if drag.from then drag.from = nil; if menu.ghost then menu.ghost:Hide(); menu.dropLine:Hide() end; if drag.row then drag.row:SetAlpha(1); drag.row = nil end end

@@ -6,7 +6,7 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.72"
-I.REV = 91
+I.REV = 92
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- an item's name, link, ... (WoW Forever has it in C_Item only: the old global is gone)
@@ -158,7 +158,7 @@ I.L = setmetatable({}, {
 local DEFAULT_GLOBAL = {
   debug = false,
   button = { shown = true, locked = false, scale = 1 },   -- the EyeKneed button (Menu.lua)
-  bar = { on = false, w = 340, scale = 1 },               -- the search bar in its place (+ at, menuAt)
+  bar = { on = true, w = 340, scale = 1 },                -- the search bar in its place (+ at, menuAt); new characters start with it (r92)
   arrow = { shown = true, locked = false, scale = 1, style = 1, side = "left" },    -- the direction arrow (Track.lua)
   guide = { scale = 1 },                                  -- the step card (Guide.lua)
   minimap = { hide = false, angle = 232 },                -- minimap button (Host.lua)
@@ -240,14 +240,16 @@ local function copy(v)
 end
 -- a character's first time: it starts from the settings the account had (EyeKneedDB keeps them as they were, for the
 -- next new character); the farm list and the finished runs go to the first character only
-local function ownSettings()
+local function ownSettings(played)
   local c, g = EyeKneedChar, EyeKneedDB
   if type(c.set) ~= "table" then
     c.set = {}
-    for k in pairs(PERSONAL) do if k ~= "farm" and k ~= "runs" then c.set[k] = copy(g[k]) end end
+    for k in pairs(PERSONAL) do if k ~= "farm" and k ~= "runs" and k ~= "bar" then c.set[k] = copy(g[k]) end end
     if type(g.farm) == "table" and #g.farm > 0 then I.tookFarm = #g.farm end
     c.set.farm, c.set.runs, g.farm, g.runs = g.farm, g.runs, nil, nil
   end
+  -- (user 2026-12-26: "Search bar mode should be default". A character that has been played with EyeKneed keeps the button it knows)
+  if type(c.set.bar) ~= "table" then c.set.bar = { on = not played } end
   local def = {}
   for k, v in pairs(DEFAULT_GLOBAL) do if PERSONAL[k] then def[k] = v end end
   fill(c.set, def)
@@ -258,11 +260,12 @@ local view = setmetatable({}, {
 })
 
 function I:InitDB()
+  local played = type(EyeKneedChar) == "table" and next(EyeKneedChar) ~= nil
   EyeKneedDB = fill(EyeKneedDB or {}, DEFAULT_GLOBAL)
   EyeKneedChar = fill(EyeKneedChar or {}, DEFAULT_CHAR)
   -- what EyeKneed learns about the ground as you walk (account): trail, zcross, pathk, avoid
   EyeKneedCollect = type(EyeKneedCollect) == "table" and EyeKneedCollect or {}
-  ownSettings()
+  ownSettings(played)
   I.db, I.char = view, EyeKneedChar
   -- (once: the flight masters read off the world map were all of them, learned or not - EverArrow keeps the real list)
   if I.char.taxiV ~= 2 then I.char.taxi = {}; I.char.taxiV = 2 end
