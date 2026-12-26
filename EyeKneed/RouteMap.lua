@@ -70,8 +70,10 @@ local function line(n, c, a, w, x1, y1, x2, y2, sub)
   n = n + 1
   local t = V.lines[n]
   if not t then t = V.canvas:CreateLine(nil, "ARTWORK"); V.lines[n] = t end
-  if t.SetDrawLayer then t:SetDrawLayer("ARTWORK", sub) end
-  t:SetColorTexture(c[1], c[2], c[3], a); t:SetThickness(w)
+  -- (told only what is new: most lines stay as they were)
+  if t.sub ~= sub then t.sub = sub; if t.SetDrawLayer then t:SetDrawLayer("ARTWORK", sub) end end
+  if t.c ~= c or t.a ~= a then t.c, t.a = c, a; t:SetColorTexture(c[1], c[2], c[3], a) end
+  if t.w ~= w then t.w = w; t:SetThickness(w) end
   t:SetStartPoint("CENTER", V.canvas, x1, y1); t:SetEndPoint("CENTER", V.canvas, x2, y2)
   t:Show()
   return n
@@ -82,7 +84,10 @@ local function dot(n, c, a, d, px, py, tex)
   n = n + 1
   local t = V.dots[n]
   if not t then t = V.over:CreateTexture(nil, "ARTWORK"); V.dots[n] = t end
-  t:SetTexture(tex or DOT); t:SetVertexColor(c[1], c[2], c[3], a); t:SetSize(d, d)
+  tex = tex or DOT
+  if t.tex ~= tex then t.tex = tex; t:SetTexture(tex) end
+  if t.c ~= c or t.a ~= a then t.c, t.a = c, a; t:SetVertexColor(c[1], c[2], c[3], a) end
+  if t.d ~= d then t.d = d; t:SetSize(d, d) end
   t:ClearAllPoints(); t:SetPoint("CENTER", V.canvas, "CENTER", px, py)
   t:Show()
   return n
@@ -114,10 +119,21 @@ end
 function X.Draw()
   if not V then return end
   local r = U.Current()
-  local route = r and r.route or X.sample
+  local route = r and r.route
   if not (route and route.stops and #route.stops > 0) then return end
   local here = D:PlayerPos()
   if here and here.i ~= route.inst then here = nil end
+  -- (standing still: nothing to draw again - but once a second, for the way EverArrow leads)
+  do
+    local now, f = GetTime and GetTime() or 0, GetPlayerFacing and GetPlayerFacing()
+    if type(f) ~= "number" or I.Secret(f) then f = 0 end
+    local w, last = V.frame:GetWidth(), V.last
+    if last and now - last.t < 1 and now >= last.t and last.r == r and last.st == route.stops and last.n == #route.stops and last.idx == (r and r.idx) and last.first == (r and r.first)
+      and last.phase == (r and r.phase) and last.lap == (r and r.lap) and last.x == (here and here.x) and last.y == (here and here.y) and last.f == f and last.w == w
+      and last.clear == clear() and last.whole == cfg().whole then return end
+    V.last = { t = now, r = r, st = route.stops, n = #route.stops, idx = r and r.idx, first = r and r.first, phase = r and r.phase, lap = r and r.lap,
+      x = here and here.x, y = here and here.y, f = f, w = w, clear = clear(), whole = cfg().whole }
+  end
   view(route, here)
   V.over:SetAlpha(1 - clear() / 100); V.canvas:SetAlpha(1 - clear() / 100)
   local z = math.max(0.7, math.min(1.4, V.w / 320))
@@ -140,19 +156,25 @@ function X.Draw()
   end
   local nl, nd = 0, 0
   -- the loop
-  for pass = 1, 2 do
-    for k = 1, n do
-      local a, b = st[k], st[k % n + 1]
-      if n > 1 and not (n == 2 and k == 2) then
-        local x1, y1 = toPx(a.x, a.y)
-        local x2, y2 = toPx(b.x, b.y)
-        -- (behind you this lap: the legs between stops you've been to)
-        local gone = idx and not spots and (k - first) % n < passed
-        if pass == 1 then nl = line(nl, BLACK, gone and 0.2 or 0.5, 5 * z, x1, y1, x2, y2, 0)
-        else nl = line(nl, GOLD, (gone or spots) and 0.3 or 0.95, 2.4 * z, x1, y1, x2, y2, 1) end
+  -- (bends closer together than you can see are one line)
+  local seg, m = V.seg, 0
+  if n > 1 then
+    local x1, y1 = toPx(st[1].x, st[1].y)
+    for k = 1, n == 2 and 1 or n do
+      local b = st[k % n + 1]
+      local x2, y2 = toPx(b.x, b.y)
+      -- (behind you this lap: the legs between stops you've been to)
+      local gone = idx and not spots and (k - first) % n < passed or false
+      local nextGone = idx and not spots and k < n and (k + 1 - first) % n < passed or false
+      if not (b.via and k < n and nextGone == gone and (x2 - x1) ^ 2 + (y2 - y1) ^ 2 < 6) then
+        seg[m + 1], seg[m + 2], seg[m + 3], seg[m + 4], seg[m + 5] = x1, y1, x2, y2, gone
+        m = m + 5
+        x1, y1 = x2, y2
       end
     end
   end
+  for k = 1, m, 5 do nl = line(nl, BLACK, seg[k + 4] and 0.2 or 0.5, 5 * z, seg[k], seg[k + 1], seg[k + 2], seg[k + 3], 0) end
+  for k = 1, m, 5 do nl = line(nl, GOLD, (seg[k + 4] or spots) and 0.3 or 0.95, 2.4 * z, seg[k], seg[k + 1], seg[k + 2], seg[k + 3], 1) end
   -- the way to the stop you're on
   local cur = idx and st[idx] or nil
   if here and cur and not spots then
@@ -250,7 +272,7 @@ local function build()
   local over = CreateFrame("Frame", nil, f)
   over:SetAllPoints(f); over:EnableMouse(false)
   over:SetFrameLevel((canvas:GetFrameLevel() or 1) + 3)
-  V = { frame = f, canvas = canvas, over = over, lines = {}, dots = {}, nums = {}, s = 1, cx = 0, cy = 0, w = 300 }
+  V = { frame = f, canvas = canvas, over = over, lines = {}, dots = {}, nums = {}, seg = {}, s = 1, cx = 0, cy = 0, w = 300 }
   V.you = over:CreateTexture(nil, "OVERLAY", nil, 7); V.you:SetVertexColor(GREEN[1], GREEN[2], GREEN[3], 1)
   for k = 1, 3 do V.nums[k] = T.Text(over, 12, { 1, 0.95, 0.8, 1 }, "OUTLINE") end
   V.dist = T.Text(over, 12, { 0.5, 1, 0.7, 1 }, "OUTLINE"); V.dist:SetPoint("TOP", f, "BOTTOM", 0, -3); V.dist:SetJustifyH("CENTER")
@@ -302,7 +324,7 @@ X.View = function() return V end
 -- ------------------------------------------------------------------ on and off
 -- is it wanted now? near the route you run (not in a dungeon, on a flight; in a fight as you set it)
 local function wanted()
-  if editing() then return U.Current() ~= nil or X.sample ~= nil end
+  if editing() then return U.Current() ~= nil end
   if not X.On() then near = false return false end
   local r = U.Current()
   if not r or I.OnTaxi() then near = false return false end

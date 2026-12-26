@@ -27,13 +27,16 @@ G.LIST = {
   { "Maraudon", 46, 55 }, { "Alcaz Prison", 48, 55, "forever" }, { "The Temple of Atal'Hakkar", 50, 60 },
   { "Blackrock Depths", 52, 60 }, { "Blackrock Spire", 55, 60 }, { "Upper Blackrock Spire", 55, 60 },
   { "Dire Maul", 55, 60 }, { "Blackmaw Hold", 55, 60, "forever" }, { "Scholomance", 58, 60 }, { "Stratholme", 58, 60 },
-  { "The Shaper's Terrace", 58, 60, "forever" }, { "Demon Fall Canyon", 60, 60, "forever" },
-  { "Karazhan Crypts", 60, 60, "forever" },
-  -- raids
-  { "Zul'Gurub", 60, 60, "raid" }, { "Molten Core", 60, 60, "raid" }, { "Onyxia's Lair", 60, 60, "raid" },
-  { "Blackwing Lair", 60, 60, "raid" }, { "Ruins of Ahn'Qiraj", 60, 60, "raid" }, { "Temple of Ahn'Qiraj", 60, 60, "raid" },
-  { "Naxxramas", 60, 60, "raid" }, { "Scarlet Enclave", 60, 60, "raid" },
+  { "The Shaper's Terrace", 58, 60, "forever" },
+  -- raids: the three that are open (Blizzard's raid overview: from 2026-12-09)
+  { "The Barrow Deeps", 60, 60, "raid", dng = 16871 }, { "Hyjal Summit", 60, 60, "raid", dng = 16597 }, { "Onyxia's Lair", 60, 60, "raid" },
+  -- (not in the game yet, as far as Blizzard has said: at the end of the list, marked, and never the nearest one)
+  { "Zul'Gurub", 60, 60, "raid", shut = true }, { "Molten Core", 60, 60, "raid", shut = true }, { "Blackwing Lair", 60, 60, "raid", shut = true },
+  { "Ruins of Ahn'Qiraj", 60, 60, "raid", shut = true }, { "Temple of Ahn'Qiraj", 60, 60, "raid", shut = true }, { "Naxxramas", 60, 60, "raid", shut = true },
+  { "Scarlet Enclave", 60, 60, "raid", shut = true }, { "Demon Fall Canyon", 60, 60, "forever", shut = true }, { "Karazhan Crypts", 60, 60, "forever", shut = true },
 }
+-- the same ones by instance map (Routes.lua: nothing to farm in there yet)
+G.SHUT = { [309] = true, [409] = true, [469] = true, [509] = true, [531] = true, [533] = true }
 local ALIAS = { ["Temple of Ahn'Qiraj"] = { "Ahn'Qiraj Temple" }, ["The Stockade"] = { "Stormwind Stockade" },
   ["The Deadmines"] = { "Deadmines" }, ["The Temple of Atal'Hakkar"] = { "Sunken Temple" } }
 
@@ -68,6 +71,19 @@ function G.All()
     local keys = { norm(e[1]) }
     for _, a in ipairs(ALIAS[e[1]] or {}) do keys[#keys + 1] = norm(a) end
     local pt
+    -- (by ForeverDB's own number: there is another Hyjal Summit in its list. One with two doors has two rows)
+    local own = e.dng and DB.dng and DB.dng[e.dng] and DB.dng[e.dng][3]
+    if own then
+      keys = {}
+      for j = 1, #own - 2, 3 do
+        local inst, x, y = D:WorldPos(own[j], own[j + 1] / 1000, own[j + 2] / 1000)
+        if inst and x then
+          local zone = D:ZoneName({ i = inst, x = x, y = y }) or ""
+          out[#out + 1] = { name = e[1] .. (#own > 3 and (" - " .. zone) or ""), base = e[1], doors = #own > 3 and #own / 3 or nil, lo = e[2], hi = e[3], kind = e[4],
+            pt = { i = inst, x = x, y = y }, zone = zone }
+        end
+      end
+    end
     for _, k in ipairs(keys) do
       local en = ent[k]
       if en then
@@ -97,7 +113,7 @@ function G.All()
           kind = e[4], pt = p, zone = D:ZoneName(p) or "", key = d.key }
       end
     elseif pt then
-      out[#out + 1] = { name = e[1], lo = e[2], hi = e[3], kind = e[4], pt = pt, zone = D:ZoneName({ i = pt.i, x = pt.x, y = pt.y }) or "" }
+      out[#out + 1] = { name = e[1], lo = e[2], hi = e[3], kind = e[4], shut = e.shut, pt = pt, zone = D:ZoneName({ i = pt.i, x = pt.x, y = pt.y }) or "" }
     end
   end
   G.all = out
@@ -115,6 +131,7 @@ end
 local function cand(e)
   local c = { key = "dng:" .. norm(e.name), name = e.name .. " (entrance)", pt = e.pt, sure = true, tags = { "level " .. levels(e),
     e.kind == "raid" and "raid" or nil }, lines = {}, icon = "Interface\\Icons\\INV_Misc_Key_13", dungeon = e }
+  if e.shut then c.tags[#c.tags + 1] = "not open yet"; c.rankAdd = 3e6 end
   local k, open = G.KeyText(e)
   if k then
     c.tags[#c.tags + 1] = k
@@ -261,19 +278,23 @@ local function build()
       if e then
         local col = (lv < e.lo - 2) and "e05a4a" or (lv > e.hi + 5) and "9a9a9a" or "7fdc5a"
         r.name:SetText(e.name .. ((e.kind == "raid") and "  |cffe0b04a(raid)|r" or (e.kind == "forever") and "  |cff4fd1c5(Forever)|r" or ""))
-        r.sub:SetText(("|cff%slevel %s|r  -  %s%s"):format(col, levels(e), e.zone, e.key and ("  -  " .. G.KeyText(e)) or e.doors and ("  -  one of " .. e.doors .. " entrances") or ""))
+        r.sub:SetText(("|cff%slevel %s|r  -  %s%s"):format(e.shut and "9a9a9a" or col, levels(e), e.zone, e.shut and "  -  not open yet" or e.key and ("  -  " .. G.KeyText(e)) or e.doors and ("  -  one of " .. e.doors .. " entrances") or ""))
         r:Show()
       else
         r:Hide()
       end
     end
-    self.foot:SetText(("%d dungeons and raids%s - green: right for your level"):format(#list,
+    -- (one with several doors is one dungeon)
+    local once, count = {}, 0
+    for _, e in ipairs(list) do local b = e.base or e.name; if not once[b] then once[b] = true; count = count + 1 end end
+    self.foot:SetText(("%d dungeons and raids%s - green: right for your level"):format(count,
       #list > ROWS and ("  (" .. (off + 1) .. "-" .. math.min(#list, off + ROWS) .. " of " .. #list .. ")") or ""))
   end
   win:Hide()
   return win
 end
 function G.Open()
+  D:Load()
   if not G.win then build() end
   G.win.offset = 0
   G.win.search:SetText("")

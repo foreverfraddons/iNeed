@@ -135,11 +135,21 @@ function S.Add(item, want, quiet, suffix, name)
   local e
   for _, x in ipairs(lists().shop) do if x.item == item and x.suffix == suffix then e = x; break end end
   if e then
-    e.want = (e.want or 1) + (want or 1)
+    e.want = math.min(9999, (e.want or 1) + (want or 1))
   else
-    e = { item = item, want = want or 1, got = 0, added = time and time() or 0, suffix = suffix, name = suffix and name or nil }
+    e = { item = item, want = math.min(9999, want or 1), got = 0, added = time and time() or 0, suffix = suffix, name = suffix and name or nil }
     table.insert(lists().shop, e)
   end
+  if not quiet then I:Print(("On your shopping list: %s x%d."):format(S.NameOf(e), e.want)) end
+  changed()
+  return e
+end
+-- what is missing for something (a recipe's materials): the list has that many still to buy, not that many more with every click
+function S.TopUp(item, missing, quiet)
+  local e = S.Find(item)
+  if not e or e.suffix then return S.Add(item, missing, quiet) end
+  local open = math.max(0, (e.want or 1) - (e.got or 0))
+  if missing > open then e.want = math.min(9999, (e.got or 0) + missing) end
   if not quiet then I:Print(("On your shopping list: %s x%d."):format(S.NameOf(e), e.want)) end
   changed()
   return e
@@ -180,7 +190,8 @@ end
 function S.Tick(item)
   local e = S.Find(item)
   if not e then return end
-  if S.Done(e) then e.got = 0 else e.got = e.want end
+  -- (undone: what you had before it, not nothing)
+  if S.Done(e) then e.got, e.was = math.min(e.was or 0, math.max(0, (e.want or 1) - 1)), nil else e.was, e.got = e.got, e.want end
   changed()
 end
 function S.ClearBought()
@@ -204,11 +215,11 @@ end
 -- the quickest one to reach (flights / boats counted), either kind; then search on arrival
 function S.GoToAuction(item)
   local here = D:PlayerPos()
-  if not here then return end
+  if not here then I:Print("The game doesn't say where you are in here - try again outside.") return end
   local list = I.Catalog.FindAuction(here) or {}
   local best, bt = list[1], nil
   for i = 1, math.min(6, #list) do
-    local ok, secs = pcall(I.Travel.Estimate, I.Travel, here, list[i].pt)
+    local ok, secs = pcall(I.Travel.Estimate, I.Travel, here, list[i].pt, { quick = true })
     if ok and type(secs) == "number" and (not bt or secs < bt) then best, bt = list[i], secs end
   end
   if not best then I:Print("No auction house found.") return end
@@ -373,7 +384,8 @@ local function hookAH()
   end
   if C_AuctionHouse.PlaceBid then
     hooksecurefunc(C_AuctionHouse, "PlaceBid", function(auctionID)
-      local item, n, link = AH.cur, 1, nil
+      -- (only an auction among the offers that are open: buying out a bid of yours on something else isn't the list's)
+      local item, n, link, found = AH.cur, 1, nil, false
       local name = AH.curKey and AH.KeyName(AH.curKey)
       -- (how many are in that auction: its row in the item's offers)
       pcall(function()
@@ -381,10 +393,10 @@ local function hookAH()
         local cnt = key and C_AuctionHouse.GetNumItemSearchResults(key) or 0
         for i = 1, cnt do
           local info = C_AuctionHouse.GetItemSearchResultInfo(key, i)
-          if info and info.auctionID == auctionID then n = info.quantity or 1; link = info.itemLink; item = (info.itemKey and info.itemKey.itemID) or item end
+          if info and info.auctionID == auctionID then found = true; n = info.quantity or 1; link = info.itemLink; item = (info.itemKey and info.itemKey.itemID) or item end
         end
       end)
-      if item then bids[auctionID] = { item = item, n = n, link = link, name = name, at = AH.moving or 0 } end
+      if item and found then bids[auctionID] = { item = item, n = n, link = link, name = name, at = AH.moving or 0 } end
     end)
   end
 end
@@ -426,14 +438,20 @@ I:On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(auctionID)
   I:Fire("IN_AH_BOUGHT", auctionID, b.item, b.link)
   if not b.tab then onward(e, b.at) end
 end)
-I:On("AUCTION_HOUSE_SHOW", function()
+-- (the event can come before the window is made: a moment later then)
+local function whenOpen(fn, n)
+  local f = ahFrame()
+  if f and f:IsShown() then return fn() end
+  if (n or 0) < 20 then I.After(0.1, function() whenOpen(fn, (n or 0) + 1) end) end
+end
+I:On("AUCTION_HOUSE_SHOW", function() whenOpen(function()
   hookAH()
   S.ShowPage(true)
   -- (guided here for something: search it at once; else the first thing still to buy)
   local item = S.pending or S.Next()
   S.pending = nil
   if item then I.After(0.6, function() if not (I.Upgrades and I.Upgrades.IsShown()) then AH.Search(item) end end) end
-end)
+end) end)
 I:On("AUCTION_HOUSE_CLOSED", function() AH.cur, AH.want, AH.curEntry, AH.curKey, AH.note = nil, nil, nil, nil, nil; if S.page then S.page:Hide() end end)
 
 -- ------------------------------------------------------------------ the list window / the auction house page
@@ -727,7 +745,7 @@ I:On("IN_SHOP_CHANGED", function() if S.page and S.page:IsShown() then S.page:Re
 I:On("IN_PRICES", function() if S.page and S.page:IsShown() then S.page:Refresh() end end)
 
 -- a tab on the auction house window's edge to bring the page back when you closed it
-I:On("AUCTION_HOUSE_SHOW", function()
+I:On("AUCTION_HOUSE_SHOW", function() whenOpen(function()
   local ah = ahFrame()
   if not ah or S.tab then return end
   local b = CreateFrame("Button", "EyeKneedShopTab", ah)
@@ -746,6 +764,6 @@ I:On("AUCTION_HOUSE_SHOW", function()
   -- (under the page while it is open)
   S.Frame():HookScript("OnShow", function() b:SetShown(not S.page.docked) end)
   S.Frame():HookScript("OnHide", function() if ah:IsShown() then b:Show() end end)
-end)
+end) end)
 
 I:Command("shop", "your shopping list", function() S.Toggle() end)

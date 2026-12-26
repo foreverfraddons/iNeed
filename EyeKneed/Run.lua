@@ -63,10 +63,8 @@ U.Clock = clock
 
 -- ------------------------------------------------------------------ what the route's nodes / creatures give
 local byObj, byNpc
+I:On("IN_FULL_LOADED", function() byObj, byNpc = nil, nil end)      -- (made from the shorter lists before)
 local function dropIndex(keys)
-  local db = D.db
-  local want = {}
-  for _, k in ipairs(keys) do want[k] = true end
   if not byObj then
     byObj = {}
     for item, l in pairs(D:Table("odrop") or {}) do
@@ -552,7 +550,8 @@ function U.Paint()
     P.timer:SetText("--:--")
   else
     local at, of = U.StopNo(r.route, r.idx)
-    P.status:SetText(("Stop %d / %d  -  lap %d"):format(at, of, r.lap + 1))
+    -- (creatures have no order and no laps)
+    P.status:SetText(r.spots and ("%d creatures around here"):format(#(r.route.mobs or {})) or ("Stop %d / %d  -  lap %d"):format(at, of, r.lap + 1))
     P.timer:SetText(clock(elapsed(r)))
   end
   -- (creature camps have no order: EverArrow goes to the closest one that isn't waiting for its respawn)
@@ -626,10 +625,12 @@ local function forward(r)
   r.lap = r.lap + 1
   r.cantReach = {}
 end
-function U.Next()
+function U.Next(missed)
   local r = run
   if not (r and r.phase == "run") then return end
   local n = #r.route.stops
+  local st = r.route.stops[r.idx]
+  if st and not st.via and not missed then r.visited = r.visited + 1 end
   -- (stops you couldn't get to this run are passed over - unless that's all of them)
   for _ = 1, n do
     r.idx = r.idx % n + 1
@@ -637,7 +638,6 @@ function U.Next()
     if r.idx == r.first then forward(r) end
     if not r.cantReach[r.route.stops[r.idx]] then break end
   end
-  r.visited = r.visited + 1
   aimStop()
 end
 -- the < and > buttons: the stop before / after this one, whatever was wrong with it. Points that only lead round things are passed over, and so
@@ -719,7 +719,7 @@ local function begin()
   snd("start")
   followSpots(r)
   I:Print(("Route started: |cffe0b04a%s|r, %s.%s"):format(r.route.zone,
-    r.spots and (#r.route.mobs .. " creatures - EverArrow leads you from one to the next") or (#r.route.stops .. " stops"),
+    r.spots and (#r.route.mobs .. " creatures - EverArrow leads you from one to the next") or (R.RealStops(r.route) .. " stops"),
     r.goal and (" Goal: " .. goalsText(r) .. ".") or ""))
   if not r.spots then aimStop() end
   U.Paint()
@@ -745,7 +745,8 @@ function U.Tick()
     local nxt = r.idx % n + 1
     local d1 = D.Dist(here, R.Pt(r.route, nxt))
     if r.chosen ~= r.route.stops[r.idx] then r.chosen = nil end
-    if d1 < d0 and d1 < STOP_R * 1.6 and not r.chosen then U.Next()
+    -- (never on to the first stop again right after the start: the loop's order can turn round under you while it is worked out, and that isn't a lap)
+    if d1 < d0 and d1 < STOP_R * 1.6 and not r.chosen and not (nxt == r.first and (r.visited or 0) < 2) then U.Next()
     elseif d0 and n > 2 and stuckAt(r, here, R.Pt(r.route, r.idx), dt) then
       local st = r.route.stops[r.idx]
       r.cantReach[st] = true
@@ -753,7 +754,7 @@ function U.Tick()
       for _, s in ipairs(r.route.stops) do if not r.cantReach[s] then left = left + 1 end end
       if left < 2 then r.cantReach = {} end
       if not st.via then I:Print("Can't get any closer to that stop - on to the next one.") end
-      U.Next()
+      U.Next(true)
     end
     if r.goal and goalGot(r) >= r.goal then U.Finish("goal") end
   end
@@ -762,8 +763,14 @@ I:On("IN_STOPPED", function(why)
   local r = run
   if busy or not r then return end
   if r.phase == "travel" then
-    if why == "arrived" then begin()
-    elseif why ~= "new" then run = nil; if panel then panel:Hide() end; I:Print("Route cancelled.") end
+    -- (led somewhere else on the way there: its end is not the route's - then on to the route again)
+    if why == "new" then r.away = true
+    elseif r.away then U.LeadToStart()
+    elseif why == "arrived" then begin()
+    else U.Finish("ended", true) end
+  elseif r.phase == "run" and r.spots then
+    -- (a camp isn't EyeKneed's own target: what ended was a side trip, to a vendor for example)
+    if why ~= "new" and why ~= "route" then followSpots(r) end
   elseif r.phase == "run" and why ~= "route" then
     U.Finish(why == "new" and "replaced" or "ended")
   end
@@ -803,7 +810,7 @@ function U.LeadToStart()
   if not (r and r.phase == "travel") then return end
   local k = R.Entry(r.route, D:PlayerPos())
   r.to = R.Pt(r.route, k)
-  r.near, r.trying = nil, 0
+  r.near, r.trying, r.away = nil, 0, nil
   local c = { name = r.route.zone .. " route (" .. itemName(r.route.item) .. ")", pt = R.Pt(r.route, k), key = "route:" .. r.route.id }
   busy = true
   I:Go(c, "guide")
@@ -1034,15 +1041,21 @@ local function linesOf(r)
     local item = r.route.item
     local g = goalOf(r, item)
     local n = math.max(r.items[item] or 0, g and oneGot(r, g) or 0)
-    L[#L + 1] = { icon = R.ItemIcon(item), label = itemName(item) .. " an hour", value = math.floor(n / hrs + 0.5), fmt = tostring, sound = "tick" }
+    -- (herbs and ore on one route: all of it, as the route's window counts)
+    local many = r.route.items and #r.route.items > 1
+    if many then n = 0; for _, it in ipairs(r.route.items) do n = n + (r.items[it] or 0) end end
+    L[#L + 1] = { icon = R.ItemIcon(item), label = (many and "Gathered" or itemName(item)) .. " an hour", value = math.floor(n / hrs + 0.5), fmt = tostring, sound = "tick" }
   else
     L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_02", label = "Gold an hour", value = math.floor(total / hrs), fmt = I.Money, sound = "coin", gold = true }
   end
-  L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Map_01", label = "Stops walked (" .. (r.lap) .. (r.lap == 1 and " lap" or " laps") .. ")",
-    value = r.visited, fmt = tostring, bar = math.min(1, r.visited / math.max(1, #r.route.stops)) }
+  if not (r.spots or r.route.camp) then
+    L[#L + 1] = { icon = "Interface\\Icons\\INV_Misc_Map_01", label = "Stops walked (" .. (r.lap) .. (r.lap == 1 and " lap" or " laps") .. ")",
+      value = r.visited, fmt = tostring, bar = math.min(1, r.visited / math.max(1, R.RealStops(r.route))) }
+  end
   if r.nodes > 0 then
-    L[#L + 1] = { icon = r.route.kind == "herb" and "Interface\\Icons\\INV_Misc_Flower_02" or "Interface\\Icons\\Trade_Mining",
-      label = (r.route.kind == "herb" and "Herbs picked" or "Veins mined") .. ("  (%.0f an hour)"):format(r.nodes / hrs), value = r.nodes, fmt = tostring }
+    local k = r.route.kind
+    L[#L + 1] = { icon = k == "herb" and "Interface\\Icons\\INV_Misc_Flower_02" or k == "mining" and "Interface\\Icons\\Trade_Mining" or R.ItemIcon(r.route.item),
+      label = (k == "herb" and "Herbs picked" or k == "mining" and "Veins mined" or "Gathered") .. ("  (%.0f an hour)"):format(r.nodes / hrs), value = r.nodes, fmt = tostring }
   end
   if r.kills > 0 then
     L[#L + 1] = { icon = "Interface\\Icons\\Ability_Rogue_Eviscerate", label = ("Creatures looted  (%.0f an hour)"):format(r.kills / hrs),

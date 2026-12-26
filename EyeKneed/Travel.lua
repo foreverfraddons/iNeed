@@ -104,7 +104,6 @@ local function placeName(pt)
 end
 
 -- ------------------------------------------------------------------ what you know
-TR.version = 0
 -- (EverArrow keeps the list - learned from open flight maps and "new flight path" only. The world map isn't asked:
 -- WoW Forever calls every flight master found there, learned or not - request R-1 / ticket T-0023, 2026-12-22)
 local function eaTravel()
@@ -133,7 +132,6 @@ end
 local function setKnown(id)
   if not id or I.char.taxi[id] then return end
   I.char.taxi[id] = true
-  TR.version = TR.version + 1
 end
 -- a flight map is open: note every flight master you can fly to (and the one you stand at)
 function TR:ReadTaxiMap()
@@ -168,7 +166,7 @@ function TR:ReadTaxiMap()
       end
     end
   end
-  if from then TR.lastFrom = from end
+  TR.lastFrom = from          -- (nil at one ForeverDB doesn't know: the flight isn't timed under the one before)
   if from and next(prices) then
     I.db.taxiCost = I.db.taxiCost or {}
     local t = I.db.taxiCost[from] or {}
@@ -223,9 +221,7 @@ function TR:FlightsFrom(id)
   return out
 end
 I:On("TAXIMAP_OPENED", function() I.After(0.2, function()
-  local v = TR.version
-  pcall(TR.ReadTaxiMap, TR); I:Fire("IN_TAXIMAP")
-  if TR.version ~= v then I:Fire("IN_TAXI_LEARNED") end
+  pcall(TR.ReadTaxiMap, TR)
   pcall(TR.TakePlanned, TR)
 end) end)
 
@@ -236,6 +232,9 @@ local function key(a, b) return tostring(a) .. ">" .. tostring(b) end
 function TR:FlightTime(from, to)
   if not (from and to) then return nil end
   local own = EyeKneedCollect and EyeKneedCollect.ftime and EyeKneedCollect.ftime[key(from, to)]
+  if type(own) == "table" and own.s then return own.s, true end
+  -- (EverArrow times your flights too)
+  own = type(_G.EverArrowCollect) == "table" and type(_G.EverArrowCollect.ftime) == "table" and _G.EverArrowCollect.ftime[key(from, to)]
   if type(own) == "table" and own.s then return own.s, true end
   local m = D.db and D.db.ftime and D.db.ftime[key(from, to)]
   if type(m) == "number" and m > 0 then return m, true end
@@ -265,7 +264,6 @@ function TR:TookOff(slot)
   if not n then return end
   local secs, exact = TR:FlightTime(TR.lastFrom, n.id)
   TR.flight = { from = TR.lastFrom, to = n.id, name = n.name, start = GetTime(), secs = secs, exact = exact, node = n }
-  I:Fire("IN_TAKEOFF", TR.flight)
 end
 if hooksecurefunc and TakeTaxiNode then hooksecurefunc("TakeTaxiNode", function(slot) pcall(TR.TookOff, TR, slot) end) end
 
@@ -275,11 +273,13 @@ local function landed()
   local f = TR.flight
   TR.flight = nil
   if not f then return end
-  I:Fire("IN_LANDED", f)
   local here = D:PlayerPos()
   local took = GetTime() - f.start
   if not (f.from and here and D.Dist(here, f.node) <= 250 and took >= 5 and took <= 1800) then return end
   if f.exact or not I.db.collect then return end
+  -- (EverArrow does, unless you turned that off there: once is enough)
+  local EA = rawget(_G, "EverArrow")
+  if type(EA) == "table" and type(EA.db) == "table" and EA.db.collect then return end
   EyeKneedCollect.ftime = EyeKneedCollect.ftime or {}
   local k = key(f.from, f.to)
   if EyeKneedCollect.ftime[k] then return end
@@ -299,7 +299,7 @@ watch:SetScript("OnUpdate", function(s, el)
   s.acc = 0
   local now = I.OnTaxi()
   if onTaxi and not now then pcall(landed) end
-  if not now and TR.flight and GetTime() - TR.flight.start > 20 then TR.flight = nil; I:Fire("IN_LANDED") end  -- (never took off)
+  if not now and TR.flight and GetTime() - TR.flight.start > 20 then TR.flight = nil end  -- (never took off)
   onTaxi = now
 end)
 
@@ -366,13 +366,14 @@ function TR:TakePlanned()
     I:Print("Your planned flight to |cffe0b04a" .. p.name .. "|r isn't offered from here - pick it on the map, or plan it again.")
     return
   end
+  -- (planned from another flight master: not from here, without a word and for money)
+  if p.from and at ~= p.from then return end
   TR.plan = nil
   I:Print("Taking off for |cffe0b04a" .. p.name .. "|r.")
   if I.Track and I.Track:Current() then I.Track:Stop("flight") end
   pcall(TakeTaxiNode, slot)
-  I:Fire("IN_PLAN")
 end
-I:On("IN_STOPPED", function(why) if why == "you" then TR.plan = nil; I:Fire("IN_PLAN") end end)
+I:On("IN_STOPPED", function(why) if why == "you" then TR.plan = nil end end)
 -- With a flight planned, a flight master who first offers a list of things to say ("Show me where I
 -- can fly.") is answered for you, so one right-click is all it takes.
 local TAXI_ICON_ID = 132057
@@ -422,7 +423,7 @@ end)
 -- zone's passes), times how much longer walking in that zone has turned out to be than the line
 local function walkT(a, b, speed, exact)
   local d = exact and D.WalkDist and D.WalkDist(a, b) or D.Dist(a, b)
-  local f = (I.Paths and I.Paths.Factor and I.Paths.Factor(exact and D:MapPos(a) or nil)) or 1.15
+  local f = 1.15
   return d * f / speed
 end
 TR.WalkTime = function(a, b) return walkT(a, b, TR.Speed(), true) end
@@ -470,6 +471,7 @@ function TR:HearthCooldown()
   local cd = (C_Container and C_Container.GetItemCooldown) or GetItemCooldown
   if not cd then return 0 end
   local ok, start, dur = pcall(cd, HS_ITEM)
+  if ok and (I.Secret(start) or I.Secret(dur)) then return nil end          -- (not told: not counted on)
   if not ok or not start or start == 0 or not dur then return 0 end
   return math.max(0, start + dur - (GetTime and GetTime() or 0))
 end
@@ -484,7 +486,7 @@ end)
 I:On("PLAYER_ENTERING_WORLD", function()
   if not hsCast then return end
   I.After(1, function()
-    if hsCast and (GetTime() - hsCast) < 60 then setHearth(D:PlayerPos()); I:Fire("IN_HEARTHED") end
+    if hsCast and (GetTime() - hsCast) < 60 then setHearth(D:PlayerPos()) end
     hsCast = nil
   end)
 end)
@@ -563,7 +565,7 @@ local function teleports()
       end
       if can and C_Spell and C_Spell.GetSpellCooldown then
         local okD, cd = pcall(C_Spell.GetSpellCooldown, t.spell)
-        if okD and type(cd) == "table" and (cd.duration or 0) > 2 then can = false end
+        if okD and type(cd) == "table" and (I.Secret(cd.duration) or (cd.duration or 0) > 2) then can = false end
       end
       if can then
         local to = t.to and { i = t.to.map, x = t.to.x, y = t.to.y } or (t.bind and TR:Hearth()) or nil
@@ -784,11 +786,14 @@ function TR:Reach(here)
 end
 
 -- seconds of the fastest way (nil when there is none: an island with no flight path you know)
-function TR:Estimate(here, to)
+-- opts: { quick = true } a rough answer at once; { tick = fn } in small bites - inside a coroutine, never with a pcall round it
+function TR:Estimate(here, to, opts)
   -- (EverArrow leads the way: its own trip planner says how long - the same flights, boats and hearthstone)
   local e = rawget(_G, "EverArrow")
   if type(e) == "table" and type(e.TravelPlan) == "function" then
-    local ok, plan = pcall(e.TravelPlan, e, here and { pt = here }, { pt = to })
+    local ok, plan
+    if opts and opts.tick then ok, plan = true, e:TravelPlan(here and { pt = here }, { pt = to }, nil, opts)
+    else ok, plan = pcall(e.TravelPlan, e, here and { pt = here }, { pt = to }, nil, opts) end
     if ok and type(plan) == "table" and plan.t then return plan.t end
   end
   local V, edges = graph(here, to)

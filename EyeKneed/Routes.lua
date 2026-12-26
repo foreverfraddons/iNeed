@@ -15,7 +15,6 @@ local R = {}
 I.Routes = R
 
 -- ------------------------------------------------------------------ what can be gathered, with what skill
-R.MINING_LINE, R.HERB_LINE, R.SKIN_LINE = 186, 182, 393
 R.MINING = {
   ["Copper Vein"] = 1, ["Tin Vein"] = 65, ["Incendicite Mineral Vein"] = 65, ["Silver Vein"] = 75,
   ["Lesser Bloodstone Deposit"] = 75, ["Iron Deposit"] = 125, ["Indurium Mineral Vein"] = 150, ["Gold Vein"] = 155,
@@ -98,9 +97,9 @@ R.GUIDES = {
   ["Devilsaur Leather"] = { "Un'Goro Crater" },
 }
 local NODE_SKIP = { "Chest", "Crate", "Box", "Strongbox", "Cache", "TEST", "Barrel", "Sack", "Footlocker", "Trunk", "Coffer", "Locker" }
-local POOLS = { "^School of ", "^Floating Wreckage", "^Floating Debris", "^Oil Spill", "^Patch of Elemental Water", "^Bloodsail Wreckage" }
+local POOLS = { "^School of ", " School$", " Swarm$", "^Floating Wreckage", "^Floating Debris", "^Oil Spill", "^Patch of Elemental Water", "^Bloodsail Wreckage" }
 
-local MAX_STOPS, MIN_SPOTS, MIN_STOPS = 50, 6, 3
+local MIN_SPOTS, MIN_STOPS = 6, 3
 local LOOP_SPEED = 7              -- yards a second on foot (a lap's time)
 
 -- ------------------------------------------------------------------ helpers
@@ -159,12 +158,16 @@ function R.Sources(item, light)
       local obj, ch = od[k], od[k + 1] or 0
       local n = type(obj) == "number" and R.NodeInfo(obj)
       if n and n.prof ~= "clam" and db.spw["o" .. obj] then
-        out[#out + 1] = { key = "o" .. obj, w = ch > 0 and ch / 10000 or 0.5, prof = n.prof, skill = n.skill, name = n.name }
+        out[#out + 1] = { key = "o" .. obj, w = ch > 0 and ch / 10000 or false, prof = n.prof, skill = n.skill, name = n.name }
       end
     end
   end
   -- (WoW Forever's own veins and herbs - Poor Copper Vein on Zephras Isle, Heavy Thorium Vein on Mount Hyjal,
   -- Marefoil, Demonsage ... - have spots players recorded but no loot table yet: matched by name)
+  -- (a chance ForeverDB doesn't have: the lowest one it does have for it, not half - Death Lotus is 1 in 170)
+  local least
+  for _, s in ipairs(out) do if s.w and (not least or s.w < least) then least = s.w end end
+  for _, s in ipairs(out) do s.w = s.w or least or 0.5 end
   local seen = {}
   for _, s in ipairs(out) do seen[s.key] = true end
   for _, obj in ipairs(R.NamedNodes()[item] or {}) do
@@ -182,7 +185,13 @@ function R.Sources(item, light)
     local fish = true
     for _, s in ipairs(out) do if s.prof ~= "fish" then fish = false end end
     local nm = db.item and db.item[item] and db.item[item][1] or ""
-    if not fish or nm:find("^Raw ") or nm:find("Fish") then out.kind = out[1].prof; return out end
+    if not fish then
+      -- (an herb that floats in wreckage now and then: its herbs - no fishing needed)
+      for k = #out, 1, -1 do if out[k].prof == "fish" then table.remove(out, k) end end
+      out.kind = out[1].prof
+      return out
+    end
+    if nm:find("^Raw ") or nm:find("Fish") then out.kind = "fish"; return out end
     pools = out
     out = { kind = nil }
   end
@@ -193,11 +202,22 @@ function R.Sources(item, light)
   local cap = lv + ABOVE
   local byKey = {}
   -- (chance per 10000; for rare materials - pearls, gems, essences - what counts is relative to the best source)
+  -- (your own side's people can't be fought: neither those of your side alone nor both sides' who have something to do - vendors, guards. A
+  -- beast is "both sides'" too, without a job)
+  local side = I.player and I.player.faction
+  local function friend(key)
+    local id = tonumber(key:sub(2))
+    local f = id and D:Faction(id)
+    return f ~= nil and (f == side or f == "AH" and db.nsvc ~= nil and db.nsvc[id] ~= nil)
+  end
   local function add(key, ch, prof, n)
+    if friend(key) then return end
     local lo, hi = n and tonumber(n[3]) or 1, n and tonumber(n[4]) or 1
     if lo > cap or not db.spw[key] then return end
     local s = byKey[key]
     if s then
+      -- (dropped now and then, but mostly skinned: a skinner's route, with the skill it takes)
+      if prof == "skin" and s.prof ~= "skin" and ch / 10000 > s.w then s.prof, s.skill = "skin", R.SkinSkill(s.lo) end
       s.w = s.w + ch / 10000
       return
     end
@@ -563,25 +583,15 @@ end
 -- ------------------------------------------------------------------ gathering: areas, legs, detours
 -- (user: "make the ore and herb routes more efficient - don't route through mountains and obstructions, don't go
 -- around long obstructions for a couple of nodes and back out, don't cross big bodies of water")
--- Addons can't read the terrain, so the walk map (Nav.lua: every spot something stands on, every place you've
--- walked, recorded walls) stands in for it: a leg over a long stretch of ground nobody stood on is water, a cliff
--- or a mountain. So: stops link into areas only over passable legs (an island, a valley, the far side of a lake
--- = its own route); each leg costs more the more of it is unknown ground; a stop that costs a long detour for a
--- node or two is dropped.
-local LINK, GAP_MAX, DETOUR = 320, 110, 200   -- yd: furthest link / longest unknown stretch / detour per node
+-- Stops link into areas by distance, a leg costs its length (double past LINK), and a stop that costs a long detour for a node or two is
+-- dropped. What lies between them - water, cliffs, rocks - is the walking map's to say: R.Refine / WayRound put the real ways in.
+local LINK, DETOUR = 320, 200   -- yd: furthest link / detour per node
 local GATHER_STOPS = 50
-R.LINK, R.GAP_MAX, R.DETOUR = LINK, GAP_MAX, DETOUR
-local function leg(inst, a, b)
+-- (a long leg with no node on it is dead walking: it costs double past LINK)
+local function leg(a, b)
   local d = dist(a, b)
-  if not (I.Nav and I.Nav.Leg) then return d + (d > LINK and (d - LINK) * 2 or 0), false end
-  local known, gap, wall = I.Nav.Leg(inst, a.x, a.y, b.x, b.y)
-  if known == nil then return d + (d > LINK and (d - LINK) * 2 or 0), false end
-  local blocked = wall or gap > GAP_MAX
-  -- (a long leg with no node on it is dead walking: it costs double past LINK)
-  local long = d > LINK and (d - LINK) * 2 or 0
-  return d * (1 + 1.5 * (1 - known)) + long + (blocked and (d * 3 + 600) or 0), blocked
+  return d + (d > LINK and (d - LINK) * 2 or 0)
 end
-R.LegCost = leg
 -- spots merged into stops, each stop keeping its spots
 local function mergeKeep(pts, r)
   local cells, list = {}, {}
@@ -603,31 +613,11 @@ local function areas(inst, pts)
   local parent = {}
   for i = 1, #stops do parent[i] = i end
   local function find(i) while parent[i] ~= i do parent[i] = parent[parent[i]]; i = parent[i] end return i end
-  -- (first every pair with a clear line between them; then, nearest first, a way round for pairs still apart -
-  -- a rock or a short cliff in the way: linked when the way round isn't much longer)
-  local later = {}
   for i = 1, #stops do
     for j = i + 1, #stops do
       local a, b = stops[i], stops[j]
       if math.abs(a.x - b.x) <= LINK and math.abs(a.y - b.y) <= LINK and find(i) ~= find(j) then
-        local d = dist(a, b)
-        if d <= LINK then
-          local _, blocked = leg(inst, a, b)
-          if not blocked then parent[find(i)] = find(j) else later[#later + 1] = { i, j, d } end
-        end
-      end
-    end
-  end
-  if #later > 0 and I.Nav and I.Nav.TerrainPath then
-    table.sort(later, function(x, y) return x[3] < y[3] end)
-    local tried = {}
-    for _, p in ipairs(later) do
-      local fi, fj = find(p[1]), find(p[2])
-      local pk = fi < fj and (fi .. ":" .. fj) or (fj .. ":" .. fi)
-      if fi ~= fj and (tried[pk] or 0) < 3 then
-        tried[pk] = (tried[pk] or 0) + 1
-        local a, b = stops[p[1]], stops[p[2]]
-        if I.Nav.TerrainPath(inst, a.x, a.y, b.x, b.y, math.max(p[3] * 1.6, p[3] + 120)) then parent[fi] = fj end
+        if dist(a, b) <= LINK then parent[find(i)] = find(j) end
       end
     end
   end
@@ -651,7 +641,7 @@ local function gatherLoop(inst, pts)
     local ka, kb = tostring(a), tostring(b)
     local k = ka < kb and (ka .. kb) or (kb .. ka)
     local c = memo[k]
-    if not c then c = leg(inst, a, b); memo[k] = c end
+    if not c then c = leg(a, b); memo[k] = c end
     return c
   end
   local tour = R.Tour(stops, cost)
@@ -851,15 +841,12 @@ function R.RefineList(list)
       if not ok then j.route.meshFail = true end
       if not ok or coroutine.status(j.co) == "dead" then
         table.remove(refJobs, 1)
-        local still = false
-        for _, k in ipairs(refJobs) do if k.list == j.list then still = true; break end end
         -- (re-sorted after each one, so the best stays on top as they come in)
         table.sort(j.list, function(a, b) return a.score > b.score end)
         local w = R.Window and R.Window()
         if w and w:IsShown() and w.item and j.route and j.route.item == w.item and w.Paint then
           w.list = R.Ordered(w.list, D:PlayerPos()); pcall(w.Paint, w)
         end
-        if not still and I.Fire then pcall(I.Fire, I, "IN_ROUTES_MESHED") end
       end
     end)
   end
@@ -890,13 +877,18 @@ function R.Finish(route, now)
   for k = #refJobs, 1, -1 do
     if refJobs[k].route == route and not refJobs[k].co then table.remove(refJobs, k) end
   end
-  finJobs[#finJobs + 1] = { route = route, before = route.stops, co = coroutine.create(function()
+  local j = { route = route, before = route.stops }
+  finJobs[#finJobs + 1] = j
+  j.co = coroutine.create(function()
     while not route.meshed and R.Refining(route) do coroutine.yield() end
+    local before = route.stops
     if not route.meshed then R.Refine(route) end
     local old = route.stops
+    -- (other stops in another order: a run on it is told right away, not when the ways round are worked out too)
+    if old ~= j.before and I.Run and I.Run.Remapped then pcall(I.Run.Remapped, route, before ~= old and before or j.before) end
     local stops, len = R.WayRound(route.inst, old)
     return stops, len, old
-  end) }
+  end)
   if not finFrame then
     finFrame = CreateFrame("Frame")
     finFrame:SetScript("OnUpdate", function(self)
@@ -906,7 +898,7 @@ function R.Finish(route, now)
       local ok, stops, len, old = coroutine.resume(j.co)
       if not ok or coroutine.status(j.co) == "dead" then
         table.remove(finJobs, 1)
-        if ok and stops then applyFinish(j.route, stops, len, j.before) end
+        if ok and stops then applyFinish(j.route, stops, len, old) end
       end
     end)
   end
@@ -932,11 +924,7 @@ local function wayRound(inst, a, b)
     -- (no way on the mesh at all: this leg can't be walked - the stop at its end is cut off)
     return nil, nil, false
   end
-  local _, blocked = leg(inst, a, b)
-  if not blocked or not (I.Nav and I.Nav.TerrainPath) then return nil, nil, true end
-  local pts, plen = I.Nav.TerrainPath(inst, a.x, a.y, b.x, b.y, math.max(d * 3, d + 400))
-  if not pts then pts, plen = I.Nav.TerrainPath(inst, a.x, a.y, b.x, b.y, math.max(d * 6, d + 800), true) end
-  return pts, plen, pts ~= nil
+  return nil, nil, true
 end
 function R.WayRound(inst, tour0, cost)
   -- (on a copy: the list itself may be in use - a run going round it while this works in the background)
@@ -964,9 +952,7 @@ function R.WayRound(inst, tour0, cost)
         local a, b = tour[k], tour[k % #tour + 1]
         local _, _, ok = way(a, b)
         if not ok then
-          local TA = I.Nav and I.Nav.TerrainAt
-          local sa = TA and TA(inst, a.x, a.y) == 1
-          cut = (sa and not (TA(inst, b.x, b.y) == 1)) and k or (k % #tour + 1)
+          cut = k % #tour + 1
           break
         end
       end
@@ -1037,7 +1023,7 @@ end
 function R.SetStops(route, list, at)
   local old = route.stops
   route.allPts = route.allPts or {}
-  local stops, spots, w, taken = {}, 0, 0, {}
+  local stops, spots, w = {}, 0, 0
   for k, s in ipairs(list) do
     stops[k] = { x = s.x, y = s.y, via = s.via and true or nil, n = 0, w = 0, pts = {} }
   end
@@ -1232,7 +1218,7 @@ function R.Build(item, extra)
     for _, src in ipairs(srcs) do
       for _, g in ipairs(DB().spw[src.key] or {}) do
         local inst = g[1]
-        local e = not wld[inst] and ent[inst]
+        local e = not wld[inst] and not (I.Dungeons and I.Dungeons.SHUT[inst]) and ent[inst]          -- (a raid that isn't open: nothing to farm yet)
         if e and e.map and e.x then
           local d = byInst[inst]
           if not d then d = { e = e, w = 0, cs = {}, n = 0 }; byInst[inst] = d; iorder[#iorder + 1] = inst end
@@ -1371,8 +1357,23 @@ end
 function R.Real(route)
   if not (route and route.light) then return route end
   local list = R.Build(route.item)
-  for _, r in ipairs(list) do if r.id == route.id then return r end end
-  -- (not in it any more: the nearest one in that zone, else the nearest that isn't a dungeon - and said when it's another zone)
+  -- (their numbers can differ: the one in that zone that lies nearest to it)
+  local function mid(r)
+    local x, y, n = 0, 0, 0
+    for _, s in ipairs(r.stops or {}) do x, y, n = x + s.x, y + s.y, n + 1 end
+    return x / math.max(1, n), y / math.max(1, n)
+  end
+  local mx, my = mid(route)
+  local near, nd
+  for _, r in ipairs(list) do
+    if r.area == route.area and (r.dungeon ~= nil) == (route.dungeon ~= nil) then
+      local x, y = mid(r)
+      local d = (x - mx) ^ 2 + (y - my) ^ 2
+      if not nd or d < nd then near, nd = r, d end
+    end
+  end
+  if near then return near end
+  -- (none there any more: the nearest one in that zone, else the nearest that isn't a dungeon - and said when it's another zone)
   list = R.Ordered(list, D:PlayerPos())
   local best
   for _, r in ipairs(list) do if r.area == route.area then return r end end
@@ -1522,7 +1523,7 @@ R.MAP_LEVELS = {
   [1440] = { 18, 30 }, [1441] = { 25, 35 }, [1442] = { 15, 27 }, [1443] = { 30, 40 }, [1444] = { 40, 50 },
   [1445] = { 35, 45 }, [1446] = { 40, 50 }, [1447] = { 45, 55 }, [1448] = { 48, 55 }, [1449] = { 48, 55 },
   [1450] = { 55, 60 }, [1451] = { 55, 60 }, [1452] = { 55, 60 },
-  [2548] = { 35, 45 }, [2521] = { 1, 12 },
+  [2548] = { 35, 45 }, [2521] = { 1, 12 }, [2482] = { 60, 60 }, [2652] = { 40, 53 },
 }
 -- the levels of what you'd meet there: the camp's creatures, else the zone's range (or the game's own); lo, hi
 function R.Levels(route)
@@ -1603,7 +1604,13 @@ local function rank(route, here)
 end
 function R.Ordered(list, here)
   local out, key = {}, {}
-  for _, r in ipairs(list or {}) do out[#out + 1] = r; key[r] = rank(r, here) end
+  -- (a camp of a few creatures is empty after a minute: behind the proper ones when there are any)
+  local proper = false
+  for _, r in ipairs(list or {}) do if r.camp and not r.dungeon and (r.spots or 0) >= 12 and R.Need(r) and R.LevelMiss(r) == 0 then proper = true end end
+  for _, r in ipairs(list or {}) do
+    out[#out + 1] = r
+    key[r] = rank(r, here) + (proper and r.camp and not r.dungeon and not r.rec and (r.spots or 0) < 6 and 3000 or 0)
+  end
   table.sort(out, function(a, b) return key[a] < key[b] end)
   return out
 end
@@ -1625,7 +1632,8 @@ function R.FarmQuery(item)
     },
     info = function()
       local s = R.Sources(item)
-      local what = s.kind == "mining" and "veins" or s.kind == "herb" and "herbs" or "creatures"
+      local what = s.kind == "mining" and "veins" or s.kind == "herb" and "herbs" or s.kind == "fish" and "fishing pools" or s.kind == "clam" and "clams"
+        or s.kind == "pickup" and "spots" or "creatures"
       return { ("Routes through the %s that give it, per zone - the nearest one you can do first."):format(what) }
     end }
 end
@@ -1757,10 +1765,10 @@ function R.ShowList(item)
   win.title:SetText("Routes: " .. itemName(item))
   local s = R.Sources(item)
   win.sub:SetText(s.kind == "mining" and "Mining routes through every vein that gives it." or s.kind == "herb" and
-    "Herbalism routes through every herb spot." or s.kind == "skin" and "Skinning: creatures that give it, up to your level + 2." or
+    "Herbalism routes through every herb spot." or s.kind == "skin" and "Skinning: creatures that give it." or
     s.kind == "clam" and "Clams to open along the shore and under water." or s.kind == "fish" and "Fishing pools to fish from." or
     s.kind == "pickup" and "Spots where it lies about, to pick up." or
-    "Creatures that drop it (or a clam / container with it inside), up to your level + 2.")
+    "Creatures that drop it (or a clam / container with it inside).")
   win:Paint()
   win:Show()
   if I.Menu and I.Menu.Close then I.Menu:Close() end
@@ -1785,7 +1793,8 @@ local function drawMap() local ok, err = pcall(drawMapNow); if not ok and I.Debu
 R.Redraw = drawMap
 function drawMapNow()
   hideAll()
-  local route = (I.Run and I.Run.Route and I.Run.Route()) or shownRoute
+  -- (one you asked to see comes before the one you're running)
+  local route = shownRoute or (I.Run and I.Run.Route and I.Run.Route())
   if not (route and WorldMapFrame and WorldMapFrame:IsShown()) then return end
   local canvas = canvasOf()
   local map = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
@@ -1887,6 +1896,7 @@ end
 I:On("PLAYER_LOGIN", function() R.HookMap() end)
 I:On("ADDON_LOADED", function(name) if name == "Blizzard_WorldMap" then R.HookMap() end end)
 function R.ShowOnMap(route)
+  if I.InCombat() then I:Print("Not in a fight - open the map after it.") return end
   R.Finish(route)
   shownRoute = route
   R.HookMap()

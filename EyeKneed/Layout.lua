@@ -276,7 +276,8 @@ local function makeMover(e)
       if sc ~= e.scale() then
         e.setScale(sc)
         local sh = UIParent:GetHeight() or 900
-        e.set({ "TOPLEFT", self.left / sc, (self.top - sh) / sc })
+        -- (the list that opens at the button or bar goes on doing that)
+        if e.key ~= "menu" or e.get() then e.set({ "TOPLEFT", self.left / sc, (self.top - sh) / sc }) end
         placeMover(m)
       end
     end)
@@ -287,7 +288,10 @@ local function makeMover(e)
     if e.key == "menu" and I.Menu then I.Menu:ApplyLook(true) end
     applyTo(e)
     for _, o in pairs(movers) do placeMover(o) end
+    if I.Menu then I.Menu:RefreshElementOptions() end
   end)
+  -- (a fight closed the layout with the mouse still down)
+  g:SetScript("OnHide", function(s) s:SetScript("OnUpdate", nil); m.sizing = nil end)
   -- (the button's and the bar's box over the list's, should they ever overlap)
   if e.key == "button" or e.key == "bar" then m:SetFrameLevel(40); g:SetFrameLevel(45) end
   movers[e.key] = m
@@ -468,6 +472,8 @@ end
 function L:Active() return active end
 function L:Enter()
   if active then return end
+  -- (from the gear while the guide is showing it: the guide steps aside and goes on after)
+  if I.Intro and I.Intro.Active and I.Intro:Active() and not I.InCombat() then return I.Intro:ToLayout(true) end
   if InCombatLockdown and InCombatLockdown() then I:Print("Not in combat - try the layout again after the fight.") return end
   active = true
   L.leaving, L.reopen = nil, nil
@@ -568,6 +574,11 @@ function L:Reset()
   end
   -- (the list's box hangs on the button's: once more now the button's is in place)
   if movers.menu then placeMover(movers.menu) end
+  if I.Menu then I.Menu:RefreshElementOptions() end
+end
+-- a thing kept where it is now (the list: its own spot instead of the button's)
+function L:Hold(key)
+  if movers[key] then storeSpot(movers[key]) end
 end
 I:On("PLAYER_REGEN_DISABLED", function() if active then L:Leave() end end)
 I:Command("layout", "move and resize everything on a grid", function() if active then L:Leave() else L:Enter() end end)

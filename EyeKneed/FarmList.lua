@@ -20,7 +20,13 @@ I.Farm = F
 local function R() return I.Routes end
 local function db() I.db.farm = I.db.farm or {}; return I.db.farm end
 local function itemName(id) return I.Catalog and I.Catalog.ItemName and I.Catalog.ItemName(id) or tostring(id) end
-local function bagCount(id) local ok, n = pcall(GetItemCount, id, true); return ok and n or 0 end
+local function bagCount(id)
+  local f = C_Item and C_Item.GetItemCount or GetItemCount
+  local ok, n = pcall(f, id, true)
+  return ok and type(n) == "number" and n or 0
+end
+-- (the list changed: a plan you're running goes on with its leg, the rest is planned again when that is done)
+local function dropPlan() local p = F.plan; if p and p.running then p.stale = true else F.plan = nil end end
 local function changed() if F.win and F.win:IsShown() then F.win:Paint() end; I:Fire("IN_FARM_CHANGED") end
 
 -- the icon for farming it: a pick for ore, a flower for herbs, a pelt for skins, a rod for fish, a sword for creatures
@@ -42,14 +48,14 @@ function F.Add(item, want)
   want = math.max(0, want or 20)
   local e = F.Find(item)
   if e then e.want = (e.want == 0 or want == 0) and 0 or math.max(e.want, want) else db()[#db() + 1] = { item = item, want = want } end
-  F.plan = nil
+  dropPlan()
   changed()
   local w = (F.Find(item)).want
   I:Print(("Farm list: |cffe0b04a%s|r %s."):format(itemName(item), w == 0 and "(no goal - as many as you like)" or ("x" .. w)))
 end
-function F.Remove(item) local _, i = F.Find(item); if i then table.remove(db(), i); F.plan = nil; changed() end end
-function F.SetWant(item, n) local e = F.Find(item); if e then e.want = math.max(0, n); F.plan = nil; changed() end end
-function F.Clear() wipe(db()); F.plan = nil; changed() end
+function F.Remove(item) local _, i = F.Find(item); if i then table.remove(db(), i); dropPlan(); changed() end end
+function F.SetWant(item, n) local e = F.Find(item); if e then e.want = math.max(0, n); dropPlan(); changed() end end
+function F.Clear() wipe(db()); dropPlan(); changed() end
 -- still to get (what's in your bags counts)
 -- (want 0 = no goal: farm it until you end the route yourself - T-0018)
 function F.NoGoal(e) return e.want == 0 end
@@ -169,7 +175,14 @@ end
 -- ------------------------------------------------------------------ running the plan
 function F.StartLeg(k)
   local p = F.plan
-  if not (p and p.legs[k]) then return end
+  if not p then return end
+  -- (nothing left to go for: what was still missing you have by now)
+  if not p.legs[k] then
+    p.running, p.next = false, nil
+    F.plan = nil
+    I:Print("Farm list: you have everything on it that can be farmed.")
+    return
+  end
   p.at = k
   p.running, p.next = true, nil
   local leg = p.legs[k]
@@ -188,8 +201,13 @@ function F.StartLeg(k)
   I.Run.Start(leg.route, (not endless) and goals or nil)
 end
 function F.Start()
-  local p = F.plan or F.Plan()
-  if #p.legs == 0 then I:Print("Nothing on the farm list you can farm yet.") return end
+  local p = F.plan
+  if not p or #p.legs == 0 or p.stale then p = F.Plan() end
+  if #p.legs == 0 then
+    F.plan = nil
+    I:Print(#p.cant > 0 and "Nothing on the farm list you can farm yet." or #db() == 0 and "The farm list is empty." or "You have everything on the farm list already.")
+    return
+  end
   if F.win then F.win:Hide() end
   F.StartLeg(1)
 end
@@ -199,13 +217,26 @@ I:On("IN_RUN_DONE", function(why, r)
   if not (p and p.running) or why == "replaced" then return end
   -- (another route, started by hand while the plan waits: not the plan's leg)
   if r and p.legs[p.at] and r.route ~= p.legs[p.at].route then return end
+  if why == "goal" and p.stale then
+    p = F.Plan()
+    if #p.legs > 0 then
+      p.running, p.next, p.at = true, true, 0
+      I:Print("Farm list: planned again - next leg in a few seconds: " .. p.legs[1].route.zone .. ".")
+      I.After(5, function() if F.plan == p and p.next and not I.Run.Current() then F.StartLeg(1) end end)
+      return
+    end
+  end
   if why == "goal" and p.legs[p.at + 1] then
     p.next = true
     I:Print("Farm list: next leg in a few seconds - " .. p.legs[p.at + 1].route.zone .. ".")
     I.After(5, function() if F.plan == p and p.running and p.next and not I.Run.Current() then F.StartLeg(p.at + 1) end end)
   else
     p.running = false
-    if why == "goal" then I:Print("Farm list: done - everything on it is farmed.") end
+    if why == "goal" then
+      I:Print(#(p.cant or {}) > 0 and ("Farm list: done, except %s (can't be farmed yet)."):format(itemName(p.cant[1].item) .. (#p.cant > 1 and (" and " .. (#p.cant - 1) .. " more") or ""))
+        or "Farm list: done - everything on it is farmed.")
+      F.plan = nil
+    elseif p.stale then F.plan = nil end
   end
 end)
 
@@ -215,7 +246,7 @@ function F.Pack(run)
   if not (p and p.running and p.legs[p.at]) then return nil end
   -- on: its leg is the route being run; next: a leg is done, the next one about to start; neither: you went off to do something else
   local on = run ~= nil and run.route == p.legs[p.at].route
-  local out = { at = p.at, legs = {}, on = on, next = not on and p.next or nil }
+  local out = { at = p.at, legs = {}, on = on, next = not on and p.next or nil, stale = p.stale or nil }
   for k, l in ipairs(p.legs) do
     local goals = {}
     for i, g in ipairs(l.goals) do goals[i] = { g[1], g[2] == math.huge and -1 or g[2] } end
@@ -235,7 +266,7 @@ function F.Unpack(t, run)
     for _, g in ipairs(l.goals) do if g[2] == -1 then g[2] = math.huge end end
     legs[k] = { route = route, goals = l.goals }
   end
-  F.plan = { legs = legs, cant = {}, at = t.at, running = t.on or false }
+  F.plan = { legs = legs, cant = {}, at = t.at, running = t.on or false, stale = t.stale or nil }
   if t.next and not run and not I.Track:Current() and legs[t.at + 1] then F.StartLeg(t.at + 1) end
 end
 
@@ -325,7 +356,14 @@ local function build()
   win.plan:SetPoint("RIGHT", win, "RIGHT", -12, 0)
   win.planBtn = T.Button(win, "Plan the route", 110, 22)
   win.planBtn.tip = "Work out where to farm each, in what order: zones that fit your level and give the most, herbs and ores on one route."
-  win.planBtn:SetScript("OnClick", function() F.Plan(); win:Paint() end)
+  win.planBtn:SetScript("OnClick", function()
+    if F.plan and F.plan.running then F.plan.stale = true; I:Print("The rest is planned again when the leg you're on is done.") else F.Plan() end
+    win:Paint()
+  end)
+  -- (more than fit: the wheel)
+  win:EnableMouseWheel(true)
+  win.offset = 0
+  win:SetScript("OnMouseWheel", function(s, d) s.offset = math.max(0, math.min(#db() - ROWS, s.offset - d)); s:Paint() end)
   win.start = T.Button(win, "Start", 90, 22, true)
   win.start.tip = "Run the first leg; reaching its goals starts the next."
   win.start:SetScript("OnClick", function() F.Start() end)
@@ -334,8 +372,9 @@ local function build()
   function win:Paint()
     local list = db()
     local shown = 0
+    self.offset = math.max(0, math.min(#list - ROWS, self.offset or 0))
     for i, r in ipairs(self.rows) do
-      local e = list[i]
+      local e = list[self.offset + i]
       r.item = e and e.item
       if e then
         shown = i
@@ -353,7 +392,7 @@ local function build()
     if shown == 0 then
       self.sub:SetText("Empty. Add things from the materials window (the farm icon) or a Farm row's right-click.")
     else
-      self.sub:SetText("How many of each; Where shows every place for it with its levels.")
+      self.sub:SetText(#list > ROWS and ("%d-%d of %d - scroll for more"):format(self.offset + 1, self.offset + shown, #list) or "How many of each; Where shows every place for it with its levels.")
     end
     -- the plan, when worked out
     local t = {}
@@ -376,7 +415,7 @@ local function build()
     self.plan:SetPoint("TOPLEFT", 12, y)
     self.plan:SetPoint("RIGHT", self, "RIGHT", -12, 0)
     self.plan:SetText(table.concat(t, "\n"))
-    local ph = #t > 0 and (#t * 14 + 6) or 0
+    local ph = #t > 0 and (math.max(#t * 14, self.plan:GetStringHeight() or 0) + 6) or 0
     self.plan:SetShown(#t > 0)
     self.planBtn:ClearAllPoints(); self.planBtn:SetPoint("BOTTOMLEFT", 10, 10)
     self.clear:ClearAllPoints(); self.clear:SetPoint("LEFT", self.planBtn, "RIGHT", 6, 0)

@@ -58,21 +58,26 @@ end
 -- ------------------------------------------------------------------ what you know
 -- The game tells an addon a recipe is known in two ways: the spell itself (IsPlayerSpell), and its name
 -- in your profession window - noted every time that window is open (this character).
+local PROF_NAME = {}
+for _, n in pairs(C.SKILLS) do PROF_NAME[n] = true end
 local function scanWindow()
   local rec = I.char and I.char.recipes
   if not rec then return end
+  -- (kept with the profession they belong to: dropped with it. Poisons, or a name in another language: just known, as ever)
+  local function lineOf(f) local ok, n = pcall(f or function() end); return ok and type(n) == "string" and not I.Secret(n) and PROF_NAME[n] and n or true end
+  local of, ofCraft = lineOf(GetTradeSkillLine), lineOf(GetCraftDisplaySkillLine)
   if GetNumTradeSkills and GetTradeSkillInfo then
     local ok, n = pcall(GetNumTradeSkills)
     for i = 1, (ok and n or 0) do
       local ok2, name, kind = pcall(GetTradeSkillInfo, i)
-      if ok2 and type(name) == "string" and kind ~= "header" and not I.Secret(name) then rec[name:lower()] = true end
+      if ok2 and type(name) == "string" and kind ~= "header" and not I.Secret(name) then rec[name:lower()] = of end
     end
   end
   if GetNumCrafts and GetCraftInfo then
     local ok, n = pcall(GetNumCrafts)
     for i = 1, (ok and n or 0) do
       local ok2, name, _, kind = pcall(GetCraftInfo, i)
-      if ok2 and type(name) == "string" and kind ~= "header" and not I.Secret(name) then rec[name:lower()] = true end
+      if ok2 and type(name) == "string" and kind ~= "header" and not I.Secret(name) then rec[name:lower()] = ofCraft end
     end
   end
 end
@@ -88,7 +93,22 @@ local function knows(spell, name)
       end
     end
   end
-  return name and I.char and I.char.recipes[name:lower()] == true or false
+  local r = name and I.char and I.char.recipes[name:lower()]
+  if type(r) == "string" and PROF_NAME[r] then
+    for _, p in ipairs(P.Mine()) do if p.name == r then return true end end
+    return false
+  end
+  return r and true or false
+end
+-- your value in a skill that is no profession (Poisons): nil when the game doesn't say
+local OTHER = { [40] = "Poisons", [633] = "Lockpicking" }
+local function otherSkill(line)
+  if not (OTHER[line] and GetNumSkillLines and GetSkillLineInfo) then return nil end
+  local okN, n = pcall(GetNumSkillLines)
+  for i = 1, (okN and type(n) == "number" and n or 0) do
+    local ok, name, header, _, rank = pcall(GetSkillLineInfo, i)
+    if ok and not header and name == OTHER[line] and type(rank) == "number" and not I.Secret(rank) then return rank end
+  end
 end
 P.Knows = knows
 
@@ -131,13 +151,16 @@ function P.TeachList(npc)
       res.knownList[#res.knownList + 1] = it
     else
       local why
+      -- (a skill the game doesn't tell: not held against it)
+      local have = mine and mine.rank or nil
+      if line ~= 0 and not C.SKILLS[line] then have = otherSkill(line) end
       if line ~= 0 and C.SKILLS[line] and not mine and not (step == 1) then
         why = "learn " .. C.SKILLS[line] .. " first"
       elseif step and mine and step > mine.step + 1 then
         why = "after " .. C.RANKS[step - 1].name
-      elseif line ~= 0 and need > 0 and (not mine or mine.rank < need) then
-        why = (C.SKILLS[line] or "skill") .. " " .. need .. (mine and (" (you: " .. mine.rank .. ")") or "")
-        it.short = (C.SKILLS[line] or "Skill") .. " " .. need
+      elseif line ~= 0 and need > 0 and have and have < need then
+        why = (C.SKILLS[line] or OTHER[line] or "skill") .. " " .. need .. " (you: " .. have .. ")"
+        it.short = (C.SKILLS[line] or OTHER[line] or "Skill") .. " " .. need
       elseif needLv > lv then
         why = "level " .. needLv
       end
@@ -154,7 +177,6 @@ function P.TeachList(npc)
   table.sort(res.now, byNeed); table.sort(res.later, byNeed); table.sort(res.knownList, byNeed)
   return res
 end
-function P.HasList(npc) return D.db and D.db.trainer and D.db.trainer[npc] ~= nil or false end
 
 -- ------------------------------------------------------------------ the row for one of your professions
 -- where you stand with it: the rank you've trained, the next one and what it needs

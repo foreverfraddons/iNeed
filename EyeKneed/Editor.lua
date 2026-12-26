@@ -43,7 +43,43 @@ local function copyList(l)
   for k, s in ipairs(l) do o[k] = { x = s.x, y = s.y, via = s.via and true or nil } end
   return o
 end
-local function target() return (U.Route and U.Route()) or (R.Shown and R.Shown()) or nil end
+-- (the one on the map comes before the one you're running)
+local function target() return (R.Shown and R.Shown()) or (U.Route and U.Route()) or nil end
+-- the bends EyeKneed put in itself (every turn round a rock: hundreds) down to the ones that matter: a turn that is less than `tol` yards
+-- off the straight way goes, more and more of them until the route is short enough to change and hand over
+local MAX_POINTS, KEEP_POINTS = 150, 110
+local function thin(l)
+  if #l <= KEEP_POINTS then return l end
+  local tol = 6
+  while true do
+    local out = {}
+    -- (from a stop to the next one: Douglas-Peucker on the turns between them)
+    local n, first = #l, nil
+    for i, s in ipairs(l) do if not s.via then first = i break end end
+    if not first then return l end
+    local seq = {}
+    for i = 0, n do seq[i + 1] = l[(first - 1 + i) % n + 1] end
+    local keep = {}
+    local function cut(a, b)
+      local A, Z, far, fd = seq[a], seq[b], nil, tol
+      local dx, dy = Z.x - A.x, Z.y - A.y
+      local len2 = dx * dx + dy * dy
+      for i = a + 1, b - 1 do
+        local p = seq[i]
+        local t = len2 > 0 and math.max(0, math.min(1, ((p.x - A.x) * dx + (p.y - A.y) * dy) / len2)) or 0
+        local d = math.sqrt((A.x + t * dx - p.x) ^ 2 + (A.y + t * dy - p.y) ^ 2)
+        if d > fd then far, fd = i, d end
+      end
+      if far then keep[far] = true; cut(a, far); cut(far, b) end
+    end
+    local last = 1
+    for i = 2, #seq do if not seq[i].via then cut(last, i); last = i end end
+    for i = 1, n do if not seq[i].via or keep[i] then out[#out + 1] = seq[i] end end
+    if #out <= KEEP_POINTS or tol > 400 then return out end
+    tol = tol * 1.5
+  end
+end
+E.Thin = thin
 local function real(l) local n = 0; for _, s in ipairs(l) do if not s.via then n = n + 1 end end return n end
 local function nameOf(r) return I.Catalog.ItemName(r.item) .. ", " .. r.zone end
 function E.Can(r) return r ~= nil and not r.camp and not r.dungeon and not r.mobs and #(r.stops or {}) > 1 end
@@ -64,7 +100,8 @@ function E.Start(quiet)
   if ED then E.Cancel() end
   local snap = {}
   for _, f in ipairs(FIELDS) do snap[f] = r[f] end
-  ED = { route = r, list = copyList(r.stops), was = copyList(r.stops), waslen = r.len, undo = {}, before = snap }
+  local l = thin(copyList(r.stops))
+  ED = { route = r, list = l, was = copyList(l), waslen = r.len, undo = {}, before = snap }
   E.Panel(); E.Draw()
   if not quiet then say(("Changing %s: %d stops, %d bends."):format(nameOf(r), real(ED.list), #ED.list - real(ED.list))) end
   return true
@@ -89,7 +126,15 @@ end
 local function leadIdx()
   local c = ED and U.Current and U.Current()
   if not (c and c.route == ED.route) then return end
-  if c.phase == "run" then return U.Index() end
+  if c.phase == "run" then
+    -- (by the point itself: turns left out here are still on the route until something is changed - then the next one that is there)
+    local st, i = ED.route.stops, U.Index()
+    for off = 0, #st - 1 do
+      local s = st[(i - 1 + off) % #st + 1]
+      for k, p in ipairs(ED.list) do if s and math.abs(s.x - p.x) < 0.05 and math.abs(s.y - p.y) < 0.05 then return k end end
+    end
+    return
+  end
   for k, s in ipairs(ED.list) do if c.to and math.abs(s.x - c.to.x) < 0.5 and math.abs(s.y - c.to.y) < 0.5 then return k end end
 end
 local function curOf() local k = leadIdx(); return k and ED.list[k] or nil end
@@ -115,7 +160,7 @@ local function dst(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
 -- into the leg it lengthens least; after `after` when given
 function E.Add(x, y, via, after)
   if not ED then return end
-  if #ED.list >= 150 then say("That's as many points as a route can have."); return end
+  if #ED.list >= MAX_POINTS then say("That's as many points as a route can have."); return end
   local l, p = ED.list, { x = x, y = y, via = via and true or nil }
   local best, add = after and after + 1, nil
   if not best then
@@ -158,7 +203,7 @@ end
 function E.Lock()
   if not ED then return end
   if not ED.dirty then say("Nothing changed yet.") return end
-  if #ED.list > 150 then say(("A route can have 150 points at most, this one has %d: remove some bends first."):format(#ED.list)) return end
+  if #ED.list > MAX_POINTS then say(("A route can have 150 points at most, this one has %d: remove some bends first."):format(#ED.list)) return end
   local r = ED.route
   local key = R.NewHandKey(r)
   local all, old = mine(), mine()[key]

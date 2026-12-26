@@ -77,6 +77,8 @@ function C.Teaches(npc, line, r)
   local n = D:NPC(npc)
   local t, special = titleRank(n and n[2])
   if special then return false end
+  -- ("Junior Herbalism Trainer": the first rank only, gathering too)
+  if t == 1 and (n[2] or ""):lower():find("^junior") then return r == 1 end
   if GATHER[line] then return true end           -- any gathering trainer teaches every rank
   if not t then
     if type(pt) == "table" then return false end -- (ForeverDB has his whole list and it isn't in it)
@@ -124,21 +126,8 @@ end
 
 -- your skill in a profession: rank, max (nil when you don't have it)
 function C.MySkill(line)
-  local want = C.SKILLS[line]
-  if GetProfessions and GetProfessionInfo then
-    local ok, a, b, c, d, e = pcall(GetProfessions)
-    for _, i in ipairs(ok and { a, b, c, d, e } or {}) do
-      local ok2, name, _, rank, max, _, _, sl = pcall(GetProfessionInfo, i)
-      if ok2 and (sl == line or name == want) then return rank, max end
-    end
-  end
-  if GetNumSkillLines and GetSkillLineInfo then
-    local okN, n = pcall(GetNumSkillLines)
-    for i = 1, (okN and n or 0) do
-      local ok, name, header, _, rank, _, _, max = pcall(GetSkillLineInfo, i)
-      if ok and not header and name == want then return rank, max end
-    end
-  end
+  local p = I.Prof and I.Prof.Of(line)
+  if p then return p.rank, p.max end
 end
 
 -- ------------------------------------------------------------------ the index
@@ -165,7 +154,8 @@ local function sideOf(pt)
   pt.side = (m == SIDE[I.player.faction]) and "mine" or "theirs"
   return pt.side
 end
-C.SideOf = sideOf
+-- the same person in both sides' camps (the travelling auctioneer): only the camps that aren't the other side's are yours
+local CAMPS = { [258878] = "there now and then", [258880] = false }
 local function mine(id)
   local f = D:Faction(id)
   if f == nil then return true, false end         -- not known: allowed, but not sure (see npcCands)
@@ -519,7 +509,7 @@ local function dropper(DB, id)
 end
 -- (mailboxes and guild banks placed while a map gave no position)
 function C.ForgetPlaces() C.mail, C.vaults = nil, nil end
-function C:Forget() built = nil; byService = {}; subs = {}; profs = {}; foodV, drinkV = {}, {}; names = nil; C.queries = nil; C.mail = nil; C.vaults = nil end
+function C:Forget() built = nil; byService = {}; subs = {}; profs = {}; foodV, drinkV = {}, {}; names = nil; C.queries = nil; C.mail = nil; C.vaults = nil; if C.ForgetSold then C.ForgetSold() end end
 
 -- ------------------------------------------------------------------ candidates
 local MAXC = 12
@@ -530,6 +520,11 @@ local function npcCands(ids, here, each)
     local n = D:NPC(id)
     if not n then return end
     local pts = D:Points("c" .. id)
+    if CAMPS[id] ~= nil then
+      local own = {}
+      for _, p in ipairs(pts) do if sideOf(p) ~= "theirs" then own[#own + 1] = p end end
+      pts = own
+    end
     if #pts == 0 then return end
     local best, bd
     if here then
@@ -552,6 +547,7 @@ local function npcCands(ids, here, each)
     end
     local c = { key = "c" .. id, id = id, name = n[1], sub = n[2], pt = pt, dist = bd,
       far = best == nil, sure = sureFaction, tags = {}, lines = {}, pts = best == nil and #pts > 1 and pts or nil }
+    if CAMPS[id] then c.tags[#c.tags + 1] = CAMPS[id]; c.down = true end
     -- only there during a game event (ForeverDB nevent / gevent): said, and ranked after the others
     local ev = D.db.nevent and D.db.nevent[id]
     if ev then
@@ -624,8 +620,9 @@ local function bestFor(npc, set)
     end
   end
   if not best then return end
-  local price = C.Price(npc, best)
-  return (D.db.item[best][1] or "?") .. " (level " .. bl .. (price and (", " .. I.Money(price)) or "") .. ")"
+  local price, stack = C.Price(npc, best)
+  local per = stack and stack > 1 and (" for " .. stack) or ""
+  return (D.db.item[best][1] or "?") .. " (level " .. bl .. (price and (", " .. I.Money(price) .. per) or "") .. ")"
 end
 local function findFood(here)
   if not foodSet then
@@ -720,7 +717,9 @@ local function findFlight(here)
       c.far = c.dist == nil
       if not TR:Known(n.id) then c.tags[#c.tags + 1] = "you don't have this flight path yet" end
       -- (the flight master standing there, to light up)
-      if pt.npc then c.id = pt.npc; c.npcName = pt.npcName end
+      if pt.npc then c.id = pt.npc; c.npcName = pt.npcName
+      -- (nobody was ever seen standing there - the Plaguelands' towers: after the others)
+      elseif not TR:Known(n.id) then c.rankAdd = 4000; c.tags[#c.tags + 1] = "no flight master seen there" end
       out[#out + 1] = c
     end
   end
@@ -1002,16 +1001,19 @@ end
 local grid
 function C.Company(pt, r)
   if not grid then
-    grid = {}
+    local grid_, n = {}, 0          -- (in bites; handed over when it is whole)
     for id, f in pairs(D.db.nfac or {}) do
       local mineToo = f        -- "A", "H" or "AH"
+      n = n + 1
+      if n % 40 == 0 then I.Tick() end
       for _, p in ipairs(D:Points("c" .. id)) do
         local k = p.i .. ":" .. math.floor(p.x / 200) .. ":" .. math.floor(p.y / 200)
-        local t = grid[k]
-        if not t then t = {}; grid[k] = t end
+        local t = grid_[k]
+        if not t then t = {}; grid_[k] = t end
         t[#t + 1] = { p.x, p.y, mineToo }
       end
     end
+    grid = grid_
   end
   local onlyA, onlyH, both = 0, 0, 0
   local cx, cy = math.floor(pt.x / 200), math.floor(pt.y / 200)
@@ -1382,8 +1384,25 @@ local function rankLines(line, r)
   end
   return lines, (okSkill and okLv)
 end
+-- the Expert and Artisan ranks of Cooking, First Aid and Fishing aren't taught by trainers: Expert is a book somebody sells, Artisan somebody's
+-- quest (wow-professions.com and warcrafttavern.com's WoW Forever guides, 2026-12-26). { book = item, by = its sellers' line } / { quest = npcs }
+local BY_BOOK = { [185] = { [3] = { book = 16072 }, [4] = { quest = { 8125 } } }, [129] = { [3] = { book = 16084 }, [4] = { quest = { 12939, 12920 } } },
+  [356] = { [3] = { book = 16083 }, [4] = { quest = { 12919 } } } }
+C.BY_BOOK = BY_BOOK
+local findItem
 local function findProf(line, r)
   return function(here)
+    local by = r and BY_BOOK[line] and BY_BOOK[line][r]
+    if by then
+      -- (a trainer ForeverDB has seen it at, all the same)
+      local l = npcCands(profs[line] or {}, here, function(c, _, id) if C.Teaches(id, line, r) ~= true then return false end end)
+      if by.book then
+        for _, c in ipairs(findItem(by.book)(here)) do c.rankAdd = nil; c.note = "Sells the book: " .. C.ItemName(by.book); c.lines[#c.lines + 1] = c.note .. "."; l[#l + 1] = c end
+      else
+        for _, c in ipairs(npcCands(by.quest, here, function(_, _, id) return mine(id) end)) do c.note = "His quest teaches it"; c.lines[#c.lines + 1] = c.note .. "."; l[#l + 1] = c end
+      end
+      if #l > 0 then return sortCands(l, here) end
+    end
     local myTop = C.MyTrainerRank(line)
     return sortCands(npcCands(profs[line] or {}, here, function(c, _, id)
       -- (a trainer above you won't talk to you yet: behind every other one, even across the sea, saying when he
@@ -1425,7 +1444,7 @@ local function findProf(line, r)
 end
 
 -- ------------------------------------------------------------------ vendor items
-local function findItem(item)
+findItem = function(item)
   return function(here)
     local DB = D.db
     return sortCands(npcCands(D:Sellers(item), here, function(c, _, id)
@@ -1433,8 +1452,9 @@ local function findItem(item)
       if C.Gone(id) then return false end
       c.repItem = item
       local x = DB.vendx and DB.vendx[id] and DB.vendx[id][item]
-      local p = C.Price(id, item)
-      if p then c.tags[#c.tags + 1] = I.Money(p) .. ((x and x.s and x.s > 1) and (" for " .. x.s) or "") end
+      local p, stack = C.Price(id, item)
+      stack = stack or x and x.s
+      if p then c.tags[#c.tags + 1] = I.Money(p) .. ((stack and stack > 1) and (" for " .. stack) or "") end
       for _, r in ipairs((x and x.r) or {}) do c.lines[#c.lines + 1] = r end
       -- (only a few in stock: said, he may be sold out)
       local lim = DB.vlim and DB.vlim[id] and DB.vlim[id][item]
@@ -1753,6 +1773,7 @@ function C.ItemName(id)
 end
 -- is the item sold by a vendor that's really there (a spawn or map spot, not left out by C.Gone)?
 local soldCache = {}
+C.ForgetSold = function() wipe(soldCache); wipe(goneCache) end
 function C.Sold(id)
   local v = soldCache[id]
   if v ~= nil then return v end
@@ -1766,11 +1787,31 @@ function C.Sold(id)
 end
 function C.BuyQuery(id)
   if not D.db or not C.Sold(id) then return nil end
-  return q("item" .. id, "Buy: " .. C.ItemName(id), itemIcon(id), findItem(id), { itemID = id, spec = { kind = "item", id = id } })
+  return q("item" .. id, "Buy: " .. C.ItemName(id), itemIcon(id), findItem(id), { itemID = id, spec = { kind = "item", id = id }, none = function() return C.WhyNot(id) end })
+end
+-- nobody you can walk up to sells it: why (ForeverDB knows who does)
+local INSIDE = { [30] = "Alterac Valley", [449] = "Champions' Hall (Stormwind)", [450] = "the Hall of Legends (Orgrimmar)" }
+function C.WhyNot(id)
+  local other, where = false, nil
+  local world = D:World()
+  for _, npc in ipairs(D:Sellers(id)) do
+    if not C.Gone(npc) then
+      if not mine(npc) then other = true
+      else
+        for _, g in ipairs(D.db.spw["c" .. npc] or {}) do
+          if not world[g[1]] then
+            local e = D.db.spf and D.db.spf.Entrances and D.db.spf.Entrances[g[1]]
+            where = where or INSIDE[g[1]] or e and e.name
+          end
+        end
+      end
+    end
+  end
+  if where then return "Sold inside " .. where end
+  if other then return "Only the " .. (I.player.faction == "H" and "Alliance" or "Horde") .. "'s vendors sell it" end
 end
 -- (user 2026-12-13: no "Kill for" rows - every item that really drops from creatures has a Farm row instead
 -- (Routes.lua, real drop / skinning chances, routes like every other farm). A saved favourite of one is skipped.)
-function C.DropQuery() return nil end
 function C.NpcQuery(id)
   local n = D:NPC(id)
   if not n then return nil end
@@ -1787,7 +1828,7 @@ function C.FromSpec(s)
     end
     return e
   elseif s.kind == "item" then return C.BuyQuery(s.id)
-  elseif s.kind == "drop" then return C.DropQuery(s.id)
+  elseif s.kind == "drop" then return nil          -- (an old "Kill for" favourite: those rows are gone)
   elseif s.kind == "npc" then return C.NpcQuery(s.id)
   elseif s.kind == "farm" then return I.Routes and I.Routes.FarmQuery(s.id)
   elseif s.kind == "make" then return I.Craft and I.Craft.MakeQuery(s.id)
@@ -1813,6 +1854,7 @@ end
 local SMALL = {}
 for w in ("a an the to for of in at my me i is are how where who can do use using with near nearest closest find get need want some"):gmatch("%S+") do SMALL[w] = true end
 function C:Search(text, limit)
+  if not C:Build() then return {} end
   local whole = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   local words = {}
   for w in whole:gmatch("%S+") do words[#words + 1] = w end

@@ -1,9 +1,8 @@
 -- EyeKneed: zone borders, border crossings and real walking distances - Questicus' own code (its Data.lua),
--- carried over as it is so EyeKneed paths the same way without Questicus installed. Inside this file `Q` is
--- EyeKneed. Data: ForeverDB (zbord outlines, zcross crossings, spf.Walks / WalkPlaces) plus what EyeKneed
--- learns as you walk (EyeKneedCollect, this account).
+-- carried over. How far it is to walk, for the list and the travel times; the way itself is EverArrow's.
+-- Data: ForeverDB (zbord outlines, zcross crossings, spf.Walks / WalkPlaces) plus crossings older versions
+-- of EyeKneed learned (EyeKneedCollect, this account).
 local I = EyeKneed
-local Q = I
 local D = I.Data
 -- (ForeverDB's tables, read when they're asked for: it loads on demand)
 local DB = setmetatable({}, { __index = function(_, k) return D.db and D.db[k] end })
@@ -214,11 +213,8 @@ function D:SubZoneAt(i, x, y)
 end
 function D:ForgetBorders() wipe(rows); rowsN = 0; wipe(polys); wipe(hasZones); if D.ForgetWalk then D.ForgetWalk() end end
 
--- zone border crossings: where people really walked from one zone into the next (Nav.lua records yours,
--- EyeKneedCollect.zcross; ForeverDB zcross has everyone's; the author's dev tools add and remove them:
--- EyeKneedCollect.zcrossDel). [continent][lowZone .. "-" .. highZone] = { x, y, ... }
-local function pairKey(a, b) if a > b then a, b = b, a end return a .. "-" .. b end
-D.ZonePair = pairKey
+-- zone border crossings: where people really walked from one zone into the next (EyeKneedCollect.zcross: yours, from older
+-- versions; ForeverDB zcross has everyone's; zcrossDel: removed ones). [continent][lowZone .. "-" .. highZone] = { x, y, ... }
 local DEL_NEAR = 40
 local function deleted(i, k, x, y)
   local del = EyeKneedCollect and type(EyeKneedCollect.zcrossDel) == "table" and EyeKneedCollect.zcrossDel[i]
@@ -265,76 +261,6 @@ function D:CrossList(i)
   c.prev = {}                        -- [from node] = { [node] = the node before it on that walk }
   return c
 end
--- the author's dev tools: add / remove a crossing, save / drop a zone's outline (all sent to ForeverDB)
-function D:AddCrossing(i, za, zb, x, y)
-  EyeKneedCollect.zcross = EyeKneedCollect.zcross or {}
-  local ci = EyeKneedCollect.zcross[i] or {}
-  EyeKneedCollect.zcross[i] = ci
-  local k = pairKey(za, zb)
-  local l = ci[k] or {}
-  ci[k] = l
-  l[#l + 1] = math.floor(x + 0.5); l[#l + 1] = math.floor(y + 0.5)
-  -- (a crossing put back where one was removed: not removed any more)
-  local del = type(EyeKneedCollect.zcrossDel) == "table" and EyeKneedCollect.zcrossDel[i] and EyeKneedCollect.zcrossDel[i][k]
-  if del then
-    for j = #del - 1, 1, -2 do
-      if (del[j] - x) ^ 2 + (del[j + 1] - y) ^ 2 <= DEL_NEAR * DEL_NEAR then table.remove(del, j + 1); table.remove(del, j) end
-    end
-  end
-  D:CrossingsChanged()
-end
-function D:RemoveCrossing(i, za, zb, x, y)
-  local k = pairKey(za, zb)
-  local own = EyeKneedCollect.zcross and EyeKneedCollect.zcross[i] and EyeKneedCollect.zcross[i][k]
-  if own then
-    for j = #own - 1, 1, -2 do
-      if (own[j] - x) ^ 2 + (own[j + 1] - y) ^ 2 <= 25 then table.remove(own, j + 1); table.remove(own, j) end
-    end
-  end
-  EyeKneedCollect.zcrossDel = type(EyeKneedCollect.zcrossDel) == "table" and EyeKneedCollect.zcrossDel or {}
-  local di = EyeKneedCollect.zcrossDel[i] or {}
-  EyeKneedCollect.zcrossDel[i] = di
-  local l = di[k] or {}
-  di[k] = l
-  l[#l + 1] = math.floor(x + 0.5); l[#l + 1] = math.floor(y + 0.5)
-  D:CrossingsChanged()
-end
-function D:SetZoneOutline(zone, inst, loops)
-  EyeKneedCollect.zbord = type(EyeKneedCollect.zbord) == "table" and EyeKneedCollect.zbord or {}
-  if loops then EyeKneedCollect.zbord[zone] = { c = inst, w = loops, t = time and time() or 0 }
-  else EyeKneedCollect.zbord[zone] = nil end
-  D:ForgetBorders()
-  D:CrossingsChanged()
-end
--- a zone's outline as the database has it (or yours)
-function D:ZoneOutline(zone)
-  local o = EyeKneedCollect and type(EyeKneedCollect.zbord) == "table" and EyeKneedCollect.zbord[zone]
-  if type(o) == "table" and o.w then return o end
-  return DB and DB.zbord and DB.zbord[zone]
-end
-function D:CrossingsChanged()
-  D.crossVer = D.crossVer + 1
-  wipe(crossCache)
-  D.ForgetWalk()
-  if D.ForgetBorderMemo then D.ForgetBorderMemo() end
-end
--- the crossings between two zones as a flat { x, y, ... } list (and nil: kept for older callers)
-function D:Crossings(i, za, zb)
-  local out = {}
-  for _, q in ipairs(D:CrossList(i)) do
-    if (q.a == za and q.b == zb) or (q.a == zb and q.b == za) then out[#out + 1] = q.x; out[#out + 1] = q.y end
-  end
-  return out, nil
-end
-local function bestCrossing(list, ax, ay, bx, by, best, bd)
-  for j = 1, #(list or {}) - 1, 2 do
-    local cx, cy = list[j], list[j + 1]
-    local d = math.sqrt((ax - cx) ^ 2 + (ay - cy) ^ 2) + math.sqrt((bx - cx) ^ 2 + (by - cy) ^ 2)
-    if not bd or d < bd then best, bd = j, d; D._cx, D._cy = cx, cy end
-  end
-  return best, bd
-end
-
 -- ------------------------------------------------------------------ walking between zones
 -- The crossings make a network: from one crossing you can walk to any other crossing of the zones it
 -- joins. A walk from a to b in another zone goes a -> crossings -> b; the shortest one (Dijkstra) is the
@@ -418,65 +344,4 @@ function D.ZoneWalk(a, b)
   walkMemo2[key] = best and { best, path[1], path } or false
   walkN = walkN + 1
   if best then return best, path[1], path end
-end
--- the crossings to walk through from a to b (in order), nil when they're in one zone / unknown
-function D.ZoneWalkPath(a, b)
-  local key
-  local w, first, path = D.ZoneWalk(a, b)
-  return w and path or nil
-end
-
--- the straight line from a to b against the zone borders: how many borders it crosses, how much of it
--- runs through no zone (sea), and the extra yards a walk round them is likely to need (through the
--- crossings network where it reaches, else a typical detour per border). Remembered (points to 50 yards).
-local BORDER_EXTRA = 140        -- yards: going round to a border's pass nobody recorded yet
-local VOID_EXTRA = 0.7          -- a stretch over open sea / off the map costs this much more again
-local memo, memoN = {}, 0
-D.ForgetBorderMemo = function() wipe(memo); memoN = 0 end
-function D.BorderExtra(a, b)
-  if not (a and b) or a.i ~= b.i or not D:HasBorders(a.i) then return 0, 0, 0 end
-  local s = D.Dist(a, b)
-  if s < 60 then return 0, 0, 0 end
-  local f = math.floor                -- (a number key: 50-yard cells of both ends; continents up to 9000)
-  local key = (((a.i * 1000 + f(a.x / 50) + 500) * 1000 + f(a.y / 50) + 500) * 1000 + f(b.x / 50) + 500) * 1000 + f(b.y / 50) + 500
-  local e = memo[key]
-  if e then return e[1], e[2], e[3] end
-  local n = math.min(80, math.max(2, math.floor(s / 50)))
-  local dx, dy = (b.x - a.x) / n, (b.y - a.y) / n
-  local prev = D:ZoneAt(a.i, a.x, a.y)
-  local lastZone, lastX, lastY = prev ~= 0 and prev or nil, a.x, a.y
-  local borders, void, extra = 0, 0, 0
-  for k = 1, n do
-    local x, y = a.x + dx * k, a.y + dy * k
-    local z = D:ZoneAt(a.i, x, y)
-    if z == 0 then void = void + s / n
-    elseif z ~= lastZone then
-      if lastZone then
-        borders = borders + 1
-        local own = D:Crossings(a.i, lastZone, z)
-        local j, bd = bestCrossing(own, lastX, lastY, x, y)
-        local straight = math.sqrt((x - lastX) ^ 2 + (y - lastY) ^ 2)
-        extra = extra + (bd and math.min(BORDER_EXTRA * 3, bd - straight) or BORDER_EXTRA)
-      end
-      lastZone = z
-    end
-    if z ~= 0 then lastX, lastY = x, y end
-  end
-  extra = extra + void * VOID_EXTRA
-  -- the crossings network knows the real way round (it may go through a third zone)
-  local zw = borders > 0 and D.ZoneWalk(a, b)
-  if zw then extra = math.max(extra, zw - s) end
-  extra = math.min(s * 3, extra)
-  if memoN >= 5000 then wipe(memo); memoN = 0 end
-  memo[key] = { extra, borders, void }
-  memoN = memoN + 1
-  return extra, borders, void
-end
-
--- a far target in another zone: the crossing to walk through first (nil: none known / not worth it)
-function D:BorderVia(from, to)
-  if not (from and to) or from.i ~= to.i or not D:HasBorders(from.i) then return nil end
-  local zw, first = D.ZoneWalk(from, to)
-  if not zw or zw > D.Dist(from, to) * 3 then return nil end
-  return first
 end

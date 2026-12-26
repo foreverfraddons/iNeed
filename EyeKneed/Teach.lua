@@ -747,6 +747,7 @@ local function buildCtx()
   ctx = CreateFrame("Frame", "EyeKneedContext", UIParent)
   ctx:SetFrameStrata("TOOLTIP")
   ctx:EnableMouse(true)
+  ctx:SetClampedToScreen(true)
   T.Panel(ctx)
   if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedContext") end
   ctx.rows = {}

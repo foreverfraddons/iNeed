@@ -59,7 +59,7 @@ local function hole(l, b, r, t)
   end
   local pad = 6
   l, b, r, t = l - pad, b - pad, r + pad, t + pad
-  local W, H = UIParent:GetWidth(), UIParent:GetHeight()
+  local H = UIParent:GetHeight()
   q[1]:SetPoint("TOPLEFT", shade, "TOPLEFT"); q[1]:SetPoint("BOTTOMRIGHT", shade, "TOPRIGHT", 0, t - H)            -- above
   q[2]:SetPoint("BOTTOMLEFT", shade, "BOTTOMLEFT"); q[2]:SetPoint("TOPRIGHT", shade, "BOTTOMRIGHT", 0, b)         -- below
   q[3]:SetPoint("TOPLEFT", shade, "BOTTOMLEFT", 0, t); q[3]:SetPoint("BOTTOMRIGHT", shade, "BOTTOMLEFT", l, b)    -- left
@@ -212,7 +212,7 @@ end
 local function buildModePage(p)
   p.bar = bigChoice(p, 0, "Search bar", "The box is always there: click it and type")
   p.btn = bigChoice(p, -60, "Button", "Small: one click opens the list with its search box")
-  local function pick(on) M():Close(); M():SetBar(on); p:Sync(); IN:Before(); IN:Place() end
+  local function pick(on) M():Close(); M():SetBar(on); if not I.db.button.shown then M():ShowButton(true) end; p:Sync(); IN:Before(); IN:Place() end
   p.bar:SetScript("OnClick", function() pick(true) end)
   p.btn:SetScript("OnClick", function() pick(false) end)
   for _, b in ipairs({ p.bar, p.btn }) do b:SetScript("OnLeave", function() p:Sync() end) end
@@ -382,6 +382,7 @@ local function theButton()
   local mb = _G.EyeKneedMinimapButton
   if mb and mb:IsShown() then return mb end
 end
+local function itself() local p = parts(); return p.bar and p.bar:IsShown() and p.bar or p.button and p.button:IsShown() and p.button or nil end
 local function box() local p = parts(); return p.menu and p.menu.search end
 local function theMenu() local m = parts().menu; return m and m:IsShown() and m or nil end
 -- the bar and what it dropped down, together
@@ -412,8 +413,11 @@ local STEPS = {
   -- basics
   { id = "mode", ch = 1, short = true, title = "Search bar or button?", target = theButton, page = "mode", before = shut,
     body = "Pick what stays on your screen. It changes right away, and you can switch any time: right-click it, or the gear at the bottom of the list." },
-  { id = "place", ch = 1, short = true, title = "Put it where you like it", target = theButton, before = shut,
-    body = function() return M().BarOn() and "Drag it by its icon or its edge. Drag its corner to make it wider or taller." or "Drag it to a place you like. Right-click it for Bigger and Smaller." end,
+  { id = "place", ch = 1, short = true, title = "Put it where you like it", target = itself, before = shut,
+    body = function()
+      if I.db.button.locked then return "It's locked in place. To move it, right-click it and take the tick off Lock it in place." end
+      return M().BarOn() and "Drag it by its icon or its edge. Drag its corner to make it wider or taller." or "Drag it to a place you like. Right-click it for Bigger and Smaller."
+    end,
     try = { "Try it: drag it somewhere else.", function(s) local a = theButton(); return a and s.x and a:GetLeft() and (math.abs(a:GetLeft() - s.x) > 4 or math.abs(a:GetTop() - s.y) > 4) end,
       function(s) local a = theButton(); s.x, s.y = a and a:GetLeft(), a and a:GetTop() end },
     noTarget = "It's hidden right now: /eyekneed button brings it back. /eyekneed opens the list either way." },
@@ -662,13 +666,14 @@ function IN:Resume()
   for n, s in ipairs(steps) do if s.id == k.id then return IN:Go(n) end end
   IN:Start()
 end
-function IN:ToLayout()
+-- again: the same step after it, not the next one (opened from the gear)
+function IN:ToLayout(again)
   if not (I.Layout and idx) or I.InCombat() then return end
-  local n = idx + 1
+  local n = idx + (again and 0 or 1)
   shut()
   away()
   I.Layout:Enter()
-  if I.Layout:Active() then IN.away = n; watch:Show() else IN:Go(n - 1) end
+  if I.Layout:Active() then IN.away = n; watch:Show() else IN:Go(again and n or n - 1) end
 end
 function IN:Stop(done)
   local was = idx
@@ -690,7 +695,7 @@ local q = { }
 local function questicusOpen()
   local Q = _G.Questicus
   if type(Q) ~= "table" then return false end
-  if shown("QuesticusSurvey") then q.seen = true return true end
+  if shown("QuesticusSurvey") or shown("QuesticusWelcome") then q.seen = true return true end
   if shown("QuesticusNews") then return true end
   local ok, on = pcall(function() return Q.Layout and Q.Layout.Active and Q.Layout:Active() end)
   return ok and on and true or false

@@ -101,7 +101,10 @@ for _, ev in ipairs({ "GOSSIP_SHOW", "MERCHANT_SHOW", "TRAINER_SHOW", "BANKFRAME
   I:On(ev, function()
     if not (aim and TK.onReach) then return end
     local here = D:PlayerPos()
-    local key = I.UnitKey("npc") or I.UnitKey("target")
+    local npc = I.UnitKey("npc")
+    local key = npc or I.UnitKey("target")
+    -- (somebody else beside him isn't him)
+    if npc and type(aim.key) == "string" and aim.key:find("^c%d") and npc:find("^c%d") and npc ~= aim.key then return end
     if (aim.key and key == aim.key) or (here and here.i == aim.pt.i and D.Dist(here, aim.pt) < 20) then
       pcall(TK.onReach, aim, "talk")
     end
@@ -111,7 +114,7 @@ end
 -- ------------------------------------------------------------------ send you somewhere
 -- mode: "waypoint" (straight to it) or "guide" (EverArrow plans the trip: flights, boats, hearthstone)
 local function arrivedSound()
-  if PlaySound and SOUNDKIT then pcall(PlaySound, SOUNDKIT.MAP_PING or 3175) end
+  if I.db.sound ~= false and PlaySound and SOUNDKIT then pcall(PlaySound, SOUNDKIT.MAP_PING or 3175) end
 end
 function I:Go(c, mode, sure)
   if not (c and c.pt) then return end
@@ -135,7 +138,7 @@ function I:Go(c, mode, sure)
   TK.onReach = function()
     TK:Stop("arrived")
     arrivedSound()
-    I:Print("You're there: |cffe0b04a" .. c.name .. "|r.")
+    if mode == "waypoint" then I:Print("You're there: |cffe0b04a" .. c.name .. "|r.") end       -- (led there step by step: EverArrow says it)
   end
   I:Print((mode == "waypoint" and "Waypoint: " or "Leading you to ") .. "|cffe0b04a" .. c.name .. "|r"
     .. (D:ZoneName(c.pt) and (" in " .. D:ZoneName(c.pt)) or "") .. " (EverArrow).")

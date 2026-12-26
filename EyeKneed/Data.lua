@@ -172,12 +172,18 @@ function D:Points(key)
   end
   local spm = DB.spm and DB.spm[key]
   if spm and #c == 0 then
+    -- (too many: thinned evenly over all its maps, like the spawns above)
+    local total, k = 0, 0
+    for _, pts in pairs(spm) do total = total + math.floor(#pts / 2) end
+    local step = math.max(1, math.ceil(total / MAX_POINTS))
     for map, pts in pairs(spm) do
       for j = 1, #pts - 1, 2 do
-        if #c >= MAX_POINTS then break end
+        k = k + 1
+        if (k - 1) % step == 0 then
         local mx, my = pts[j] / 1000, pts[j + 1] / 1000
         local inst, x, y = D:WorldPos(map, mx, my)
         if inst then c[#c + 1] = { i = inst, x = x, y = y, m = map, mx = mx, my = my } else miss = true end
+        end
       end
     end
   end

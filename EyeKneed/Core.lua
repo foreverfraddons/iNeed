@@ -6,7 +6,7 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.73"
-I.REV = 92
+I.REV = 93
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- an item's name, link, ... (WoW Forever has it in C_Item only: the old global is gone)
@@ -143,6 +143,10 @@ function I.Yards(d)
 end
 function I.Time(sec)
   sec = math.floor((sec or 0) + 0.5)
+  if sec >= 7200 then
+    local h, m = math.floor(sec / 3600), math.floor(sec % 3600 / 60)
+    return h .. " h" .. (m > 0 and h < 10 and (" " .. m .. " min") or "")
+  end
   if sec >= 60 then return ("%d min"):format(math.floor(sec / 60 + 0.5)) end
   return sec .. " s"
 end
@@ -159,32 +163,16 @@ local DEFAULT_GLOBAL = {
   debug = false,
   button = { shown = true, locked = false, scale = 1 },   -- the EyeKneed button (Menu.lua)
   bar = { on = true, w = 340, scale = 1 },                -- the search bar in its place (+ at, menuAt); new characters start with it (r92)
-  arrow = { shown = true, locked = false, scale = 1, style = 1, side = "left" },    -- the direction arrow (Track.lua)
-  guide = { scale = 1 },                                  -- the step card (Guide.lua)
   minimap = { hide = false, angle = 232 },                -- minimap button (Host.lua)
-  collect = true,          -- learn the ground you walk for the pathing (EyeKneedCollect)
-  -- the in-world waypoint marker (Beacon.lua; the same settings as Questicus')
-  beacon = {
-    on = true, waypoint = true, pinpoint = true, navigator = true,
-    beam = true, beamAlpha = 0.7, footer = true, info = "all", footerAlpha = 1, subAlpha = 0.8,
-    scale = 1, worldScale = true, minScale = 0.6, maxScale = 1.2, alpha = 1,
-    pinpointAt = 60, hideAt = 4, ppInfo = true, ppExtended = true, ppIcon = true, ppScale = 1,
-    navArrow = true, navIcon = true, navScale = 1, navArrowScale = 1,
-    rightClear = true, fadeHover = true, alwaysShow = false, meters = false,
-    customColor = false, tintIcon = true,
-    sound = true, proximity = true, proxDist = 20, sounds = {},
-  },
-  line = true,             -- the way drawn on the world map and the minimap
-  glow = true,             -- light the target up when you're close
-  plates = true,           -- ... by showing friendly name plates while you're close to it (put back after)
+  collect = true,          -- flight times and auction prices kept and shared (EyeKneedCollect)
   sound = true,
-  -- learned in game (this account): who repairs, who sells food / drink, what trainers charge
   -- how it looks (the settings panel, Menu.lua): theme, panel transparency, borders, corners, the
   -- slim list, the sizes of the list and the detail window
   look = { theme = "classic", alpha = 1, border = "theme", square = false, compact = false, menuScale = 1, winScale = 1,
     grid = true, snap = false, gridSize = 32 },      -- (+ menuAt, winAt: spots given in the layout mode)
   hidden = {},             -- rows of the list you slid away: [order key] = true
   shown = {},              -- rows that aren't for this character but you brought into the list anyway
+  -- learned in game (this account): who repairs, who sells food / drink, what trainers charge
   repair = {},             -- [npc] = true / false   (MERCHANT_SHOW: CanMerchantRepair)
   sells = {},              -- [npc] = { food = true, drink = true }
   rankCost = {},           -- [skill line] = { [rank 1-4] = copper }   (profession trainers)
@@ -230,7 +218,7 @@ I.ReadPlayer = readPlayer
 -- everything"): these live in EyeKneedChar.set. What was learned about the world (prices, vendors, trainers, flight
 -- costs) stays shared by the account: it's the same for everybody.
 local PERSONAL = {}
-for k in ("button bar arrow guide minimap collect beacon line glow plates sound look hidden shown order runAt goalAt favs farm runs ahscan ahtip introDone hideTipSeen"):gmatch("%a+") do PERSONAL[k] = true end
+for k in ("button bar minimap collect sound look hidden shown order runAt goalAt favs farm runs ahscan ahtip introDone hideTipSeen"):gmatch("%a+") do PERSONAL[k] = true end
 I.PERSONAL = PERSONAL
 local function copy(v)
   if type(v) ~= "table" then return v end
@@ -263,10 +251,12 @@ function I:InitDB()
   local played = type(EyeKneedChar) == "table" and next(EyeKneedChar) ~= nil
   EyeKneedDB = fill(EyeKneedDB or {}, DEFAULT_GLOBAL)
   EyeKneedChar = fill(EyeKneedChar or {}, DEFAULT_CHAR)
-  -- what EyeKneed learns about the ground as you walk (account): trail, zcross, pathk, avoid
+  -- what is kept for the account: auction prices, flight times, changed routes (and what older versions learned)
   EyeKneedCollect = type(EyeKneedCollect) == "table" and EyeKneedCollect or {}
   ownSettings(played)
   I.db, I.char = view, EyeKneedChar
+  -- (the arrow, step card, marker, map line and light are EverArrow's since 2026-12-12: their old settings go)
+  for _, k in ipairs({ "arrow", "guide", "beacon", "line", "glow", "plates" }) do EyeKneedDB[k] = nil; EyeKneedChar.set[k] = nil end
   -- (once: the flight masters read off the world map were all of them, learned or not - EverArrow keeps the real list)
   if I.char.taxiV ~= 2 then I.char.taxi = {}; I.char.taxiV = 2 end
 end

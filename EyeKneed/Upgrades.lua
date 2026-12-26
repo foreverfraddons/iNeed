@@ -70,6 +70,19 @@ local function waiting(slot, role)
   return out
 end
 
+-- two of them (rings, trinkets): what a new one has to beat is the weaker of the best two among those you wear and those that wait
+local function pair(q, slot, role)
+  local l = INVS[slot]
+  if not l or #l < 2 then return nil end
+  local pool = waiting(slot, role)
+  for _, inv in ipairs(l) do
+    local ok, v = pcall(q.Gear.WornScore, inv, role)
+    pool[#pool + 1] = ok and type(v) == "number" and v or 0
+  end
+  table.sort(pool, function(a, b) return a > b end)
+  return pool
+end
+
 -- ------------------------------------------------------------------ what is up for sale and better
 local function add(out, q, slot, id, suffix, gain, score, need, stats)
   local k = key(id, suffix)
@@ -143,8 +156,9 @@ local function offers(q, slot, lo, hi)
     end
   end
   -- (better than what waits in your mailbox for it, too: two rings may wait)
-  local w = waiting(slot, GG.Role())
-  local top = w[INVS[slot] and #INVS[slot] or 1]
+  local pool = pair(q, slot, GG.Role())
+  local top = pool and pool[2] or not pool and waiting(slot, GG.Role())[1] or nil
+  if pool then for _, r in ipairs(out) do if r.score then r.gain = min(r.gain, r.score - top) end end end
   if top then for i = #out, 1, -1 do if out[i].score <= top + 0.05 then table.remove(out, i) end end end
   table.sort(out, function(a, b) if a.gain ~= b.gain then return a.gain > b.gain end return a.price < b.price end)
   return out, loading, other
@@ -179,9 +193,22 @@ local function gather(q)
   if g("twohand") > g("onehand") + g("offhand") then got.onehand, got.offhand = nil, nil else got.twohand = nil end
   local all = {}
   for s, l in pairs(got) do
-    local n = max(0, #INVS[s] - #waiting(s, GG.Role()))
-    if #INVS[s] == 1 then n = 1 end
-    for i = 1, min(#l, n) do l[i].inv = INVS[s][i]; all[#all + 1] = l[i] end
+    local pool = pair(q, s, role)
+    if not pool then
+      if l[1] then l[1].inv = INVS[s][1]; all[#all + 1] = l[1] end
+    else
+      -- (the second one replaces what is left after the first: often the better one you wear)
+      local k = 0
+      for _, x in ipairs(l) do
+        if k < #INVS[s] and x.score > pool[2] + 0.05 then
+          k = k + 1
+          x.inv, x.gain = INVS[s][k], min(x.gain, x.score - pool[2])
+          all[#all + 1] = x
+          pool[#pool + 1] = x.score
+          table.sort(pool, function(a, b) return a > b end)
+        end
+      end
+    end
   end
   table.sort(all, function(a, b) if a.gain ~= b.gain then return a.gain > b.gain end return a.k < b.k end)
   local total = B.Total()
@@ -522,7 +549,7 @@ local function drawPanel(q, c, x, y, w, least)
     c:Text(x + 12, yy, w - 110, "Best for: " .. NAME[sel], 13, "accent")
     c:Button(x + w - 8, y + 6, 0, 22, "All upgrades", function() slotPick(sel) end, { right = true, dim = true })
     yy = yy + 24
-    local id, link = GG.WornAt(sel)
+    local id = GG.WornAt(sel)
     if id then
       local nm, _, col = q.T.Kit.ItemLook(id)
       local ok, sc = pcall(q.Gear.WornScore, sel, GG.Role())
@@ -935,7 +962,11 @@ local function hookGo()
     local e, any
     for _, v in ipairs(S.List()) do if v.item == x.id then if v.suffix == x.suffix then e = v elseif not v.suffix and not S.Done(v) then any = v end end end
     if e then if S.Done(e) then e.want = (e.got or 0) + 1 end
-    elseif any then any.suffix, any.name = x.suffix, name
+    elseif any and (any.want or 1) - (any.got or 0) > 1 then
+      -- (more than one of any kind wanted: this version is one of them)
+      any.want = any.want - 1
+      S.Add(x.id, 1, true, x.suffix, name)
+    elseif any then any.suffix, any.name, any.want = x.suffix, name, (any.got or 0) + 1
     else S.Add(x.id, 1, true, x.suffix, name) end
     keep(entryOf(x.id, x.suffix))
     I:Fire("IN_SHOP_CHANGED")

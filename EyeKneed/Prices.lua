@@ -6,7 +6,8 @@
 --   few thousand rows a frame. Browse results you search yourself are taken in too (their lowest price).
 -- - Per house (realm + the house's side: Alliance / Horde / Neutral, + the realm's rules) per item: the lowest
 --   and median price for one, how many are up, how many auctions - EyeKneedCollect.ah[house]; one sample a
---   day per item is kept for a history (EyeKneedCollect.ahDay, 30 days).
+--   day per item is kept for a history (EyeKneedCollect.ahDay, 30 days): one line of text an item, "day:lowest:usual:how many;..." (r93 -
+--   as tables it was most of the saved file).
 -- - Item tooltips: "Auction house: 1g 20s each (34 up)" + when it was scanned.
 -- - Each finished scan is handed to ForeverDB's collector (DBCollector:Auction(house, snapshot)) when that
 --   function exists (ForeverDB_Collector 2026.12.08+, which also scans by itself for people without EyeKneed).
@@ -78,6 +79,57 @@ local function summary(e)
   local med = n % 2 == 1 and e.p[(n + 1) / 2] or math.floor((e.p[n / 2] + e.p[n / 2 + 1]) / 2)
   return { min = e.p[1], med = med, qty = e.qty, n = e.n }
 end
+local DAYS = 30
+-- the old form ({ { day, min, med, qty }, ... }) as text
+function P.PackDays(l)
+  local t = {}
+  for _, d in ipairs(l) do t[#t + 1] = ("%.0f:%.0f:%.0f:%.0f"):format(d[1] or 0, d[2] or 0, d[3] or d[2] or 0, d[4] or 0) end
+  return table.concat(t, ";")
+end
+function P.AddDay(hist, today, s)
+  hist = type(hist) == "string" and hist or ""
+  local day, min = hist:match("(%d+):(%d+):%d+:%d+$")
+  local low = s.min
+  if tonumber(day) == today then
+    low = math.min(low, tonumber(min) or low)
+    hist = hist:gsub(";?%d+:%d+:%d+:%d+$", "")
+  end
+  -- (a month back: the oldest ones go)
+  while true do
+    local first = tonumber(hist:match("^(%d+):"))
+    if not first or today - first < DAYS then break end
+    local rest = hist:match("^[^;]*;(.*)$")
+    if not rest then hist = "" break end
+    hist = rest
+  end
+  return (hist ~= "" and hist .. ";" or "") .. ("%.0f:%.0f:%.0f:%.0f"):format(today, low, s.med or low, s.qty or 0)
+end
+-- an item's days, oldest first: { { day, min, med, qty }, ... }
+function P.Days(house, item)
+  local h = EyeKneedCollect and EyeKneedCollect.ahDay and EyeKneedCollect.ahDay[house]
+  local hist, out = h and h[item], {}
+  if type(hist) == "table" then return hist end
+  for d, a, b, c in (hist or ""):gmatch("(%d+):(%d+):(%d+):(%d+)") do out[#out + 1] = { tonumber(d), tonumber(a), tonumber(b), tonumber(c) } end
+  return out
+end
+-- what was saved in the old form, a little at a time after login
+I:On("IN_READY", function()
+  I.After(20, function()
+    I.Slice(function()
+      local n = 0
+      for _, items in pairs(EyeKneedCollect.ahDay or {}) do
+        local old = {}
+        for id, hist in pairs(items) do if type(hist) == "table" then old[#old + 1] = id end end
+        for _, id in ipairs(old) do
+          if type(items[id]) == "table" then items[id] = P.PackDays(items[id]) end
+          n = n + 1
+          if n % 25 == 0 then I.Tick() end
+        end
+        I.Tick()
+      end
+    end)
+  end)
+end)
 -- keep a finished reading: the house's prices now, one sample a day for the history, to the collector
 local function keep(house, items, full)
   local ah, day = store()
@@ -93,18 +145,20 @@ local function keep(house, items, full)
   for id, e in pairs(items) do
     local s = summary(e)
     s.t = t
+    -- (what you looked at yourself is the lowest price and how many: the usual price stays the last full reading's)
+    local was = not full and h.items[id]
+    if was and was.med and was.n then s.med, s.n = was.med, was.n end
     h.items[id] = s
     count = count + 1
     -- (the history: one sample a day per item - the day's lowest - 30 days)
     local hist = dh[id]
-    if not hist then hist = {}; dh[id] = hist end
-    local last = hist[#hist]
-    if last and last[1] == today then
-      if s.min < last[2] then last[2] = s.min end
-      last[3] = s.med; last[4] = s.qty
-    else
-      hist[#hist + 1] = { today, s.min, s.med, s.qty }
-      while #hist > 30 do table.remove(hist, 1) end
+    if type(hist) == "table" then hist = P.PackDays(hist) end
+    dh[id] = P.AddDay(hist, today, s)
+  end
+  -- (not seen for a month: gone)
+  if full then
+    for id, hist in pairs(dh) do
+      if type(hist) == "string" and today - (tonumber(hist:match("(%d+):%d+:%d+:%d+$")) or 0) > DAYS then dh[id] = nil end
     end
   end
   if full then h.scanned = t; h.count = count end
@@ -140,12 +194,19 @@ worker:SetScript("OnUpdate", function(self)
       count = (type(count) == "number" and not I.Secret(count) and count > 0) and count or 1
       add(scan.items, itemID, math.floor(buyout / count), count)
     end
+    if i < scan.n and not (ok and type(itemID) == "number") then scan.bad = (scan.bad or 0) + 1 end
   end
   scan.i = last + 1
   if scan.i > scan.n then
     local s = scan
     scan = nil
     self:Hide()
+    -- (you left while it was read and the game gave nothing for the rest: added to what is known, not in its place)
+    if (s.bad or 0) > s.n * 0.1 then
+      keep(s.house, s.items, false)
+      I:Print("The auction house was closed too early for all of it - it's read again next time.")
+      return
+    end
     local n = keep(s.house, s.items, true)
     I:Print(("Auction house scanned: %d items, %d auctions (%s)."):format(n, s.n, s.house.side))
   end
@@ -168,11 +229,16 @@ function P.Scan(force)
   local ah = store()
   local h = ah[house.key]
   if not force and h and h.scanned and now() - h.scanned < COOLDOWN then return false, "recent" end
-  scan = { house = house, items = {}, waiting = true, started = now() }
+  scan = { house = house, items = {}, waiting = true }
+  local s = scan
   local ok = pcall(C_AuctionHouse.ReplicateItems)
   if not ok then scan = nil return false end
   -- (no answer in a minute: given up)
-  I.After(60, function() if scan and scan.waiting then scan = nil end end)
+  I.After(60, function()
+    if scan ~= s or not s.waiting then return end
+    scan = nil
+    if force then I:Print("The auction house didn't answer. The game allows this about every 15 minutes.") end
+  end)
   return true
 end
 
@@ -209,18 +275,22 @@ I:On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", function()
 end)
 
 -- ------------------------------------------------------------------ reading prices back
--- the newest price of an item: your side's house first, then any; -> s = { min, med, qty, n, t }, house
+-- the newest price of an item on this realm: a house of your side under the same rules first, then your side's, then any
+-- -> s = { min, med, qty, n, t }, house
+local own                    -- { realm, key }: they don't change while you play
 function P.Get(item)
   local ah = EyeKneedCollect and EyeKneedCollect.ah
   if not (ah and item) then return nil end
   local mine = UnitFactionGroup and UnitFactionGroup("player")
-  local best, bh
+  if not own or own.side ~= mine then local r = P.Rules(); own = { side = mine, realm = r.realm, key = houseKey(r, mine or "?") } end
+  local best, bh, bk
+  local function rank(k, h) return k == own.key and 2 or h.side == mine and 1 or 0 end
   for key, h in pairs(ah) do
-    local s = h.items and h.items[item]
+    local s = h.items and (h.realm == nil or own.realm == nil or h.realm == own.realm) and h.items[item]
     if s then
-      local pref = (h.side == mine) and 1 or 0
-      local bpref = bh and ((bh.side == mine) and 1 or 0) or -1
-      if not best or pref > bpref or (pref == bpref and (s.t or 0) > (best.t or 0)) then best, bh = s, h end
+      local pref = rank(key, h)
+      local bpref = bh and rank(bk, bh) or -1
+      if not best or pref > bpref or (pref == bpref and (s.t or 0) > (best.t or 0)) then best, bh, bk = s, h, key end
     end
   end
   return best, bh

@@ -45,7 +45,8 @@ function K.Made(item)
   return made[item]
 end
 function K.Line(spell)
-  local r = D.db.sla and D.db.sla[spell]
+  D:Load()
+  local r = D.db and D.db.sla and D.db.sla[spell]
   return r and r[1] and r[1][1]
 end
 function K.Prof(spell) local l = K.Line(spell); return l and C.SKILLS and C.SKILLS[l] or "Crafting" end
@@ -78,6 +79,7 @@ end
 local cdList
 function K.CooldownSpells()
   if cdList then return cdList end
+  if not D:Load() then return {} end
   local f = D:Full(true)
   if not f and D.light then                 -- (the full data isn't in yet: the ones this character has been seen with)
     local out = {}
@@ -85,14 +87,15 @@ function K.CooldownSpells()
     table.sort(out)
     return out
   end
-  cdList = {}
   local sp = f and f.spell
-  if not sp then return cdList end
+  if not sp then return {} end               -- (it couldn't be loaded now, in a fight: asked again next time)
+  local cdList_ = {}
   for spell in pairs(D.db.sla or {}) do
     local s = sp[spell]
-    if s and math.max(s.cd or 0, s.ccd or 0) >= CD_MIN and D.db.smake and D.db.smake[spell] then cdList[#cdList + 1] = spell end
+    if s and math.max(s.cd or 0, s.ccd or 0) >= CD_MIN and D.db.smake and D.db.smake[spell] then cdList_[#cdList_ + 1] = spell end
   end
-  table.sort(cdList, function(a, b) return K.Name(a) < K.Name(b) end)
+  table.sort(cdList_, function(a, b) return K.Name(a) < K.Name(b) end)
+  cdList = cdList_
   return cdList
 end
 
@@ -215,14 +218,14 @@ function K.NoteCooldown(spell, left)
   c.at = now() + math.max(0, left or 0)
   c.n = K.Name(spell)
   cds()[spell] = c
-  I:Fire("IN_CRAFT_CD")
 end
--- the game's own answer, when the profession window is open
+-- the game's own answer, when the profession window is open (closed, it knows nothing: that is not "ready")
 local function gameCooldown(spell)
   if not (C_TradeSkillUI and C_TradeSkillUI.GetRecipeCooldown) then return nil end
   local ok, left = pcall(C_TradeSkillUI.GetRecipeCooldown, spell)
   if ok and type(left) == "number" and not I.Secret(left) then return left end
-  if ok and left == nil then return 0 end
+  local f = rawget(_G, "ProfessionsFrame")
+  if ok and left == nil and f and f:IsShown() then return 0 end
 end
 local function scanKnown()
   for _, spell in ipairs(K.CooldownSpells()) do
@@ -236,8 +239,22 @@ local function scanKnown()
 end
 I:On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
   if unit ~= "player" or type(spell) ~= "number" or I.Secret(spell) then return end
-  local cd = K.CooldownOf(spell)
-  if cd and D.db.sla and D.db.sla[spell] then K.NoteCooldown(spell, cd) end
+  -- (every spell you cast comes by here: only recipes are looked up, and never by loading the full data for it)
+  if not (D.db and D.db.sla and D.db.sla[spell]) then return end
+  local was = D.light
+  D.light = true
+  local ok, cd = pcall(K.CooldownOf, spell)
+  local s = K.Spell(spell)
+  D.light = was
+  if not (ok and cd) then return end
+  K.NoteCooldown(spell, cd)
+  -- (transmutes share theirs: the others you know wait with it)
+  if s and (s.ccd or 0) >= CD_MIN and K.Name(spell):find("^Transmute") then
+    for other in pairs(cds()) do
+      local o = other ~= spell and K.Spell(other)
+      if o and (o.ccd or 0) >= CD_MIN and K.Name(other):find("^Transmute") then K.NoteCooldown(other, o.ccd / 1000) end
+    end
+  end
 end)
 -- a cooldown's length: 47 h, 95 h, 23 h, 1 h
 function K.Dur(secs)
@@ -341,8 +358,8 @@ local function build()
     r.ah = iconBtn(r, AH_ICON, function(b, button)
       if not r.item or not I.Shop then return end
       local missing = math.max(1, (r.need or 1) - bagCount(r.item))
-      if button == "RightButton" then I.Shop.Add(r.item, missing); I.Shop.GoToAuction(r.item)
-      else I.Shop.Add(r.item, missing); win:Paint() end
+      if button == "RightButton" then I.Shop.TopUp(r.item, missing); I.Shop.GoToAuction(r.item)
+      else I.Shop.TopUp(r.item, missing); win:Paint() end
     end, function(b)
       GameTooltip:AddLine("Auction house", 1, 0.82, 0)
       GameTooltip:AddLine("Click: put what's missing on your shopping list.", 0.85, 0.85, 0.85)
@@ -388,12 +405,15 @@ local function build()
   win.missing:SetPoint("BOTTOMLEFT", 10, 10)
   win.missing:SetScript("OnClick", function()
     if not I.Shop then return end
-    local n = 0
+    local n, rest = 0, {}
     for _, rg in ipairs(win.reag or {}) do
       local want = rg[2] * (win.times or 1) - bagCount(rg[1])
-      if want > 0 and (not C.CanAuction or C.CanAuction(rg[1])) then I.Shop.Add(rg[1], want); n = n + 1 end
+      if want > 0 then
+        if not C.CanAuction or C.CanAuction(rg[1]) then I.Shop.TopUp(rg[1], want); n = n + 1 else rest[#rest + 1] = itemName(rg[1]) end
+      end
     end
-    I:Print(n > 0 and (n .. (n == 1 and " material" or " materials") .. " put on your shopping list.") or "You have everything for this.")
+    if #rest > 0 then I:Print("Not sold at the auction house: " .. table.concat(rest, ", ") .. ".") end
+    if n > 0 or #rest == 0 then I:Print(n > 0 and (n .. (n == 1 and " material" or " materials") .. " put on your shopping list.") or "You have everything for this.") end
     win:Paint()
   end)
   win.farmAll = T.Button(win, "Missing -> farm list", 140, 22)
@@ -445,12 +465,13 @@ local function build()
     end
     self.timesText:SetText("x" .. self.times)
     self:SetHeight(50 + math.max(1, shown) * 40 + 40)
-    if shown == 0 then self.sub:SetText(self.sub:GetText() .. "  -  no materials known for this recipe") end
+    self.sub:SetText((self.subText or "") .. (shown == 0 and "  -  no materials known for this recipe" or ""))
   end
   win:Hide()
 end
 -- show a recipe's materials. reag = { {item, n}, ... } (the game's own list from the profession window), else ForeverDB's
 function K.Show(spell, reag, anchor)
+  if not D:Load() then I:Print("ForeverDB isn't there: no materials to show.") return end
   if not win then build() end
   win.spell = spell
   win.reag = reag or K.Reagents(spell)
@@ -460,7 +481,7 @@ function K.Show(spell, reag, anchor)
   local cd = K.CooldownOf(spell)
   local sub = K.Prof(spell) .. (out and ("  -  makes " .. itemName(out)) or "")
   if cd then sub = sub .. "  -  cooldown " .. K.Dur(cd) .. ", " .. K.FmtLeft(gameCooldown(spell) or K.Ready(spell)) end
-  win.sub:SetText(sub)
+  win.subText = sub
   win.times = 1
   win:ClearAllPoints()
   if anchor and anchor.IsShown and anchor:IsShown() then win:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 6, 0) else win:SetPoint("CENTER", 0, 60) end

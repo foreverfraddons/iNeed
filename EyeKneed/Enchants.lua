@@ -60,11 +60,15 @@ function E.AddMats(e, n)
   if not (e and I.Shop) then return end
   n = n or 1
   local parts = {}
+  local rest = {}
+  local can = I.Catalog and I.Catalog.CanAuction
   for _, rg in ipairs(e.re) do
-    I.Shop.Add(rg[1], rg[2] * n, true)
-    parts[#parts + 1] = (rg[2] * n) .. " " .. itemName(rg[1])
+    local text = (rg[2] * n) .. " " .. itemName(rg[1])
+    if can and not can(rg[1]) then rest[#rest + 1] = text
+    else I.Shop.Add(rg[1], rg[2] * n, true); parts[#parts + 1] = text end
   end
-  I:Print(("Shopping list + %s: %s."):format(e.name .. (n > 1 and (" x" .. n) or ""), table.concat(parts, ", ")))
+  if #rest > 0 then I:Print("Not sold at the auction house: " .. table.concat(rest, ", ") .. ".") end
+  if #parts > 0 then I:Print(("Shopping list + %s: %s."):format(e.name .. (n > 1 and (" x" .. n) or ""), table.concat(parts, ", "))) end
 end
 
 -- what the search matches: name, slot, effect, reagent names
@@ -263,6 +267,7 @@ I:On("GET_ITEM_INFO_RECEIVED", function()
   I.After(0.5, function() pend = nil; if E.win and E.win:IsShown() then E.win:Paint() end end)
 end)
 function E.Open()
+  D:Load()
   askNames()
   if not E.win then build() end
   E.win.offset = 0

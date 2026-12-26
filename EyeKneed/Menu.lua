@@ -217,6 +217,8 @@ local function paintRow(i)
   r.title:SetText(e.title)
   if e.query then
     r.l0:SetText(c and e.l0 or c == false and ("|cff" .. T.HEX.dim .. "Nothing known" .. ((e.n or 0) == 0 and "" or " nearby") .. "|r") or "")
+    -- (nobody to go to, but known why: only the other side sells it, or somebody inside a dungeon)
+    if c == false and e.query.none then local why = e.query.none(); if why then r.l0:SetText("|cff" .. T.HEX.dim .. why .. "|r") end end
     r.l1:SetText(c and e.l1 or "")
   else
     r.l0:SetText(e.l1 or "")
@@ -246,7 +248,7 @@ local function paintRow(i)
 end
 -- the nearest one of every row you can see, one after the other, a few ms a frame - never while a letter is being typed; then how long
 -- it takes to the far ones, one a frame, once the typing has stopped
-local filler, filling
+local filler, filling, timing
 local REST = 0.3
 local function fillRow(i)
   paintRow(i)
@@ -287,8 +289,11 @@ local function fill()
           local c = e and e.cand
           if c and c.pt and c.far and (c.eta == nil or c.again) then
             local here = D:PlayerPos()
-            local ok, t = pcall(I.Travel.Estimate, I.Travel, here, c.pt)
-            c.eta, c.again = here and ok and t or false, nil
+            -- (in bites too, so no pcall: one that fails is taken care of below)
+            timing = c
+            local t = here and I.Travel:Estimate(here, c.pt, { tick = I.Tick })
+            timing = nil
+            c.eta, c.again = t or false, nil
             words(e)
             fillRow(far)
           end
@@ -300,8 +305,10 @@ local function fill()
     -- (one that failed has nothing to show; the others go on)
     if not ok then
       local e = filling
-      filling = nil
-      if e then e.old = nil; known(e, {}); M.Paint() end
+      if timing then timing.eta, timing.again = false, nil end
+      filling, timing = nil, nil
+      if e then e.old = nil; known(e, {}) end
+      M.Paint()
     end
   end, true)
 end
@@ -474,11 +481,9 @@ local function makeRow(i)
   r.l1:SetWordWrap(false)
   r.way = T.Button(r, "Waypoint", 74, 19)
   r.way:SetPoint("TOPRIGHT", -5, -4)
-  r.way.tip = "EverArrow leads you straight there: arrow, line on the map, pin."
   r.way:SetScript("OnClick", function() go(r.entry, "waypoint") end)
   r.guide = T.Button(r, "Guide me", 74, 19)
   r.guide:SetPoint("TOPRIGHT", r.way, "BOTTOMRIGHT", 0, -2)
-  r.guide.tip = "The fastest way there, one step at a time: flight paths, zeppelins and boats, your hearthstone."
   r.guide:SetScript("OnClick", function() go(r.entry, "guide") end)
   -- (their small faces for the compact list: a pin, an arrow)
   for _, b in ipairs({ { r.way, "pin" }, { r.guide, "arrow" } }) do
@@ -626,6 +631,13 @@ function M:DragStart(r)
   menu.ghost:Show()
   drag.row = r
 end
+-- (closed in the middle of it: nothing is moved)
+function M.DropDrag()
+  if not drag.from then return end
+  drag.from, drag.mode, drag.entry = nil, nil, nil
+  if menu.ghost then menu.ghost:Hide(); menu.dropLine:Hide() end
+  if drag.row then drag.row:SetAlpha(1); drag.row = nil end
+end
 function M:DragStop()
   if not drag.from then return end
   local from = drag.from
@@ -641,7 +653,7 @@ function M:DragStop()
   end
   local to = dropIndex()
   if not (to and view.quick and view.mode == "root") then return end
-  -- the whole list as it stands, with the dragged row taken out and put in at its new place
+  -- the list as you see it, with the dragged row taken out and put in at its new place
   local keys = {}
   for _, e in ipairs(view.list) do keys[#keys + 1] = e.query and C.OrderKey(e.query) or false end
   local key = keys[from]
@@ -649,9 +661,19 @@ function M:DragStop()
   if to > from then to = to - 1 end
   if to == from then return end
   table.remove(keys, from)
-  table.insert(keys, math.max(1, math.min(#keys + 1, to)), key)
-  local order = {}
-  for _, k in ipairs(keys) do if k then order[#order + 1] = k end end
+  to = math.max(1, math.min(#keys + 1, to))
+  local after, before = keys[to - 1], keys[to]
+  -- (in the whole list, the hidden rows too: they keep their places for when they come back)
+  local order, put = {}, false
+  for _, q in ipairs(C:Quick(true)) do
+    local k = C.OrderKey(q)
+    if k ~= key then
+      if k == before and not put then order[#order + 1] = key; put = true end
+      order[#order + 1] = k
+      if not before and k == after and not put then order[#order + 1] = key; put = true end
+    end
+  end
+  if not put then order[#order + 1] = key end
   I.db.order = order
   refresh()
 end
@@ -724,6 +746,7 @@ local function showHidden()
     hiddenPop = CreateFrame("Frame", "EyeKneedHidden", menu)
     hiddenPop:SetFrameStrata("FULLSCREEN_DIALOG")
     hiddenPop:EnableMouse(true)
+    hiddenPop:SetClampedToScreen(true)
     T.Panel(hiddenPop)
     hiddenPop.title = T.Text(hiddenPop, 12, T.c.gold)
     hiddenPop.title:SetPoint("TOPLEFT", 10, -8)
@@ -928,6 +951,8 @@ local function buildMenu()
   -- closed, however it came: the bar is empty again ("I need...")
   menu:SetScript("OnHide", function(s)
     if s:IsShown() then return end            -- (only the whole interface was hidden: Alt-Z)
+    M.DropDrag()
+    if hiddenPop then hiddenPop:Hide() end
     M.PaintStars(false)
     if onBar and bar then bar.typed = nil; setText(bar.box, "") end
   end)
@@ -1056,8 +1081,9 @@ end
 
 -- ------------------------------------------------------------------ the look (settings)
 -- everything the settings change, put on what's on screen
-function M:ApplyLook(quiet)
-  T.Apply()
+-- same: nothing about the look changed (the list opens): nothing is coloured anew
+function M:ApplyLook(quiet, same)
+  if not same then T.Apply() end
   measures()
   local lk = look()
   if menu then
@@ -1201,7 +1227,7 @@ local function newForm(f, width)
       if busy or type(val) ~= "number" then return end
       val = math.floor(val / step + 0.5) * step
       v:SetText(fmt(val))
-      if math.abs((get() or 0) - val) > 0.0001 then set(val); M:ApplyLook() end
+      if math.abs((get() or 0) - val) > 0.0001 then set(val); M:ApplyLook(); v:SetText(fmt(get() or val)) end
     end)
     form.updaters[#form.updaters + 1] = function() busy = true; s:SetValue(get() or lo); busy = nil; v:SetText(fmt(get() or lo)) end
     form.y = form.y - 24
@@ -1282,7 +1308,7 @@ BUILD.menu = function()
   form.slider("Size", 0.6, 1.8, 0.05, function() return look().menuScale or 1 end, function(v) look().menuScale = v end, pct)
   form.dropdown("Where it opens", { { id = "button", label = "At the button / bar" }, { id = "spot", label = "Its own spot" } },
     function() return listSpot() and "spot" or "button" end,
-    function(id) if id == "button" then setListSpot(nil); relayout() end end)
+    function(id) if id == "button" then setListSpot(nil); relayout() elseif not listSpot() and I.Layout and I.Layout.Hold then I.Layout:Hold("menu") end end)
   form.y = form.y - 4
   form.button("Reset the list", function()
     local lk = look()
@@ -1297,7 +1323,7 @@ BUILD.bar = function()
   local f = window("EyeKneedBarOptions", "Search bar", 300, "FULLSCREEN_DIALOG")
   local form = newForm(f, 300)
   form.slider("Size", BAR_LOW, 2.5, 0.05, function() return I.db.bar.scale or 1 end, function(v) I.db.bar.scale = v end, pct)
-  form.slider("Width", 210, 1000, 10, function() local c = I.db.bar; return math.max(BAR_MIN * (c.scale or 1), c.w or 340) end, function(v) I.db.bar.w = v end,
+  form.slider("Width", BAR_MIN, 1000, 10, function() local c = I.db.bar; return math.max(BAR_MIN * (c.scale or 1), c.w or 340) end, function(v) local c = I.db.bar; c.w = math.max(BAR_MIN * (c.scale or 1), v) end,
     function(v) return math.floor(v + 0.5) .. "" end)
   form.dropdown("Minimap button", ONOFF, function() return not I.db.minimap.hide end,
     function(id) I.db.minimap.hide = not id; if I.Host and I.Host.RefreshMinimap then I.Host:RefreshMinimap() end end)
@@ -1354,6 +1380,11 @@ function M:ElementOptions(key, box)
   end
   elemOpen = key
   f:Show()
+end
+-- (its numbers again: changed by a grip or a reset)
+function M:RefreshElementOptions()
+  local f = elemOpen and elemWin[elemOpen]
+  if f and f:IsShown() then for _, u in ipairs(f.updaters) do u() end end
 end
 -- ------------------------------------------------------------------ the small settings window (the gear)
 local function buildSettings()
@@ -1427,7 +1458,7 @@ openList = function(text, how)
   menu.search = onBar and bar.box or menu.ownSearch
   menu.ownSearch:SetShown(not onBar); menu.star:SetShown(not onBar)
   if bar then bar.typed = how.typing and true or nil end
-  M:ApplyLook(true)
+  M:ApplyLook(true, true)
   if opts then opts:Hide() end
   candCache = {}
   view.mode, view.query, view.offset = how.favs and "favs" or "root", nil, 0
@@ -1443,7 +1474,7 @@ end
 function M:Open(text, quiet) openList(text, quiet and { quiet = true } or nil) end
 function M:Close()
   if not menu then return end
-  if drag.from then drag.from = nil; if menu.ghost then menu.ghost:Hide(); menu.dropLine:Hide() end; if drag.row then drag.row:SetAlpha(1); drag.row = nil end end
+  M.DropDrag()
   menu.search:ClearFocus(); menu:Hide()
 end
 function M:IsOpen() return menu and menu:IsShown() or false end
@@ -1470,6 +1501,7 @@ local function showOpts()
     opts:SetFrameStrata("DIALOG")
     T.Front(opts)
     opts:EnableMouse(true)
+    opts:SetClampedToScreen(true)
     T.Panel(opts)
     opts.rows = {}
     if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedOptions") end
@@ -1848,7 +1880,7 @@ end
 function M:Bigger(d)
   if not barOn() then
     local c = I.db.button
-    local s = math.max(0.6, math.min(2, (c.scale or 1) + d))
+    local s = math.max(0.6, math.min(2.5, (c.scale or 1) + d))
     if btn and btn:GetLeft() then
       -- (round its middle: it doesn't wander off)
       local left, top, right, bottom = screenRect(btn)
@@ -2202,13 +2234,12 @@ local function dressTab(b)
     tab.info:SetPoint("TOPLEFT", tab.name, "BOTTOMLEFT", 0, -3)
   end
 end
-local shownNow
 local function showRoute()
   local b = anchor()
   local mode = look().route or "both"
   local busy = (I.Layout and I.Layout.Active and I.Layout:Active()) or (I.Ellesmere and I.Ellesmere.unlock)
-  local name, info, part, farm
-  if b and b:IsShown() and mode ~= "off" and not busy then name, info, part, farm = routeNow() end
+  local name, info, part
+  if b and b:IsShown() and mode ~= "off" and not busy then name, info, part = routeNow() end
   -- the ring
   local icon = b and (b == bar and bar.icon or b)
   for _, x in ipairs({ btn or false, bar and bar.icon or false }) do
