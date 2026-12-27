@@ -180,7 +180,7 @@ end
 C.StockOf = stockOf
 -- what one of an item costs at a vendor, and the stack it's sold in: seen by you (EyeKneedDB.price) >
 -- ForeverDB vendx / vp (seen by players: vp[npc][item] = { copper, stack }) > the item's list price
--- (iprice, only when ForeverDB_Full happens to be loaded). nil = not known yet.
+-- (iprice). nil = not known yet.
 function C.Price(npc, item)
   local DB = D.db
   local own = I.db.price and I.db.price[npc] and I.db.price[npc][item]
@@ -191,7 +191,8 @@ function C.Price(npc, item)
   if v and v[1] then return v[1], v[2] end
   local full = _G.ForeverDBFull and _G.ForeverDBFull.iprice or DB.iprice
   local ip = full and full[item]
-  if ip and ip[1] and ip[1] > 0 then return ip[1], nil, true end
+  -- (its third number: how many that price is for - since ForeverDB 2026.12.26.338)
+  if ip and ip[1] and ip[1] > 0 then return ip[1], (ip[3] or 1) > 1 and ip[3] or nil, true end
 end
 -- ------------------------------------------------------------------ reputation (ForeverDB repitem / rprice / nrep,
 -- Kovarel's reputation reference filling the gaps - reputation reference: Kovarel, kovarel.com)
