@@ -2,8 +2,9 @@
 -- displayed for item costs with last scan date in the tooltip, sort and send all auction house data to the
 -- collector so the database can create an economic history for each specific rule set."
 -- - When an auction house window opens (and the last full scan of that house is 15+ minutes old), the whole
---   house is read with C_AuctionHouse.ReplicateItems (the game's one-shot full listing) and worked through a
---   few thousand rows a frame. Browse results you search yourself are taken in too (their lowest price).
+--   house is read with C_AuctionHouse.ReplicateItems (the game's one-shot full listing) and worked through
+--   some 20 ms a frame (user 2026-12-26: "Auction house scans need to be faster").
+--   Browse results you search yourself are taken in too (their lowest price).
 -- - Per house (realm + the house's side: Alliance / Horde / Neutral, + the realm's rules) per item: the lowest
 --   and median price for one, how many are up, how many auctions - EyeKneedCollect.ah[house]; one sample a
 --   day per item is kept for a history (EyeKneedCollect.ahDay, 30 days): one line of text an item, "day:lowest:usual:how many;..." (r93 -
@@ -17,7 +18,9 @@ local P = {}
 I.Prices = P
 
 local COOLDOWN = 15 * 60
-local PER_FRAME = 2500
+local PER_FRAME, BUDGET = 2500, 20     -- rows a frame at least; more while there are ms left
+local START = 1                        -- seconds after the window opens
+local function clock() return debugprofilestop and debugprofilestop() end
 
 local function now() return time and time() or 0 end
 local function store()
@@ -181,33 +184,53 @@ local function keep(house, items, full)
 end
 P.Keep = keep
 
--- the full listing came in: worked through PER_FRAME rows a frame
+-- the reading begins / ends (with prices or without)
+local function set(s)
+  scan = s
+  I:Fire("IN_SCAN", s ~= nil)
+end
+-- Questicus reads the random enchantments ("of the Bear") from the same list right after: the game is asked for those it hasn't loaded
+-- yet now, so they are there by then (it waits two seconds for each round of missing ones)
+local function preload(s, id)
+  if s.asked[id] ~= nil then return end
+  s.asked[id] = false
+  local GV = type(Questicus) == "table" and Questicus.GearLevel
+  if type(GV) ~= "table" or type(GV.IsRandom) ~= "function" or not (C_Item and C_Item.RequestLoadItemDataByID) then return end
+  local ok, yes = pcall(GV.IsRandom, id)
+  if ok and yes then s.asked[id] = true; pcall(C_Item.RequestLoadItemDataByID, id) end
+end
+-- the full listing came in: worked through as fast as the frames take it
 local worker = CreateFrame("Frame")
 worker:Hide()
 worker:SetScript("OnUpdate", function(self)
   if not scan then self:Hide() return end
-  local last = math.min(scan.n, scan.i + PER_FRAME - 1)
-  for i = scan.i, last do
-    local ok, _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(C_AuctionHouse.GetReplicateItemInfo, i)
+  local t0, first, last = clock(), scan.i, scan.n
+  for i = first, last do
+    if i - first >= PER_FRAME and i % 250 == 0 and not (t0 and clock() - t0 < BUDGET) then last = i - 1 break end
+    local ok, _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID, whole = pcall(C_AuctionHouse.GetReplicateItemInfo, i)
     if ok and type(itemID) == "number" and not I.Secret(itemID) and type(buyout) == "number" and not I.Secret(buyout)
       and buyout > 0 then
       count = (type(count) == "number" and not I.Secret(count) and count > 0) and count or 1
       add(scan.items, itemID, math.floor(buyout / count), count)
+      if not I.Secret(whole) and whole == false then preload(scan, itemID) end
     end
     if i < scan.n and not (ok and type(itemID) == "number") then scan.bad = (scan.bad or 0) + 1 end
   end
   scan.i = last + 1
   if scan.i > scan.n then
     local s = scan
-    scan = nil
     self:Hide()
+    scan = nil
     -- (you left while it was read and the game gave nothing for the rest: added to what is known, not in its place)
     if (s.bad or 0) > s.n * 0.1 then
       keep(s.house, s.items, false)
       I:Print("The auction house was closed too early for all of it - it's read again next time.")
+      I:Fire("IN_SCAN", false)
       return
     end
+    P.listAt = s.at               -- (GetTime: what was looked up after this is newer than the list)
     local n = keep(s.house, s.items, true)
+    I:Fire("IN_SCAN", false)
     I:Print(("Auction house scanned: %d items, %d auctions (%s)."):format(n, s.n, s.house.side))
   end
 end)
@@ -217,11 +240,12 @@ I:On("REPLICATE_ITEM_LIST_UPDATE", function()
   local ok, n = pcall(C_AuctionHouse.GetNumReplicateItems)
   scan.n = (ok and type(n) == "number") and n or 0
   scan.i = 0
-  if scan.n == 0 then scan = nil return end
+  if scan.n == 0 then set(nil) return end
   worker:Show()
 end)
 
 function P.Scanning() return scan ~= nil end
+function P.Soon() return P.current ~= nil and P.current.soon == true end          -- (about to begin)
 function P.Scan(force)
   if not (C_AuctionHouse and C_AuctionHouse.ReplicateItems and C_AuctionHouse.GetReplicateItemInfo) then return false, "no API" end
   local house = P.current
@@ -229,14 +253,14 @@ function P.Scan(force)
   local ah = store()
   local h = ah[house.key]
   if not force and h and h.scanned and now() - h.scanned < COOLDOWN then return false, "recent" end
-  scan = { house = house, items = {}, waiting = true }
-  local s = scan
+  local s = { house = house, items = {}, asked = {}, waiting = true, at = GetTime and GetTime() or 0 }
+  set(s)
   local ok = pcall(C_AuctionHouse.ReplicateItems)
-  if not ok then scan = nil return false end
+  if not ok then set(nil) return false end
   -- (no answer in a minute: given up)
   I.After(60, function()
     if scan ~= s or not s.waiting then return end
-    scan = nil
+    set(nil)
     if force then I:Print("The auction house didn't answer. The game allows this about every 15 minutes.") end
   end)
   return true
@@ -248,7 +272,11 @@ I:On("AUCTION_HOUSE_SHOW", function()
   local rules = P.Rules()
   local side = sideOf(npc)
   P.current = { key = houseKey(rules, side), realm = rules.realm, side = side, rules = rules }
-  if I.db.ahscan ~= false then I.After(2, function() if P.current then P.Scan() end end) end
+  if I.db.ahscan ~= false then
+    local c = P.current
+    c.soon = true
+    I.After(START, function() c.soon = nil; if P.current and not P.Scan() then I:Fire("IN_SCAN", scan ~= nil) end end)
+  end
 end)
 I:On("AUCTION_HOUSE_CLOSED", function() P.current = nil end)
 -- ForeverDB's collector reads the auction house itself when no addon does; while EyeKneed scans, it leaves it

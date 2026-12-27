@@ -26,9 +26,10 @@ local NAME = {}
 for _, l in ipairs({ LEFT, RIGHT }) do for _, e in ipairs(l) do NAME[e[2]] = e[1] end end
 
 local win, sel, dirty, mark
-local live, spent = {}, 0          -- prices seen since the scan by a look of our own ([key] = copper / false: none left); spent this visit
+local live, liveAt, spent = {}, {}, 0          -- prices seen since the scan by a look of our own ([key] = copper / false: none left); spent this visit
 local data = { rows = {}, by = {} }
 local msg, msgCol
+local READING = "Reading the auction house..."
 local preview                      -- the row you clicked: tried on, not on the list
 local seen = {}                    -- [key] = the row an item was last shown with, this visit
 local function Q() return type(Questicus) == "table" and Questicus or nil end
@@ -37,6 +38,7 @@ local function ready()
   return q and q.T and q.T.Kit and q.GearLevel and q.GearLevel.Options and q.GearLevel.Suffixes and q.GearLevel.OnSale and q.GearBudget and q.GearGuide and q.Gear
     and q.Data and q.Data.db and q.player and q.char and q.prefs and q or nil
 end
+local function found(k, v) live[k], liveAt[k] = v, GetTime and GetTime() or 0 end
 local function key(id, suffix) return id .. ":" .. (suffix or 0) end
 local function coin(c) return I.Money(c) end
 -- the same in letters: narrow enough for a button (coins with their pictures were cut off, user 2026-12-24)
@@ -222,20 +224,42 @@ local function gather(q)
   for _, x in ipairs(rows) do by[x.inv] = x end
   return { rows = rows, by = by, sum = sum, over = out, loading = loading }
 end
+-- Questicus reads the versions ("of the Bear") from the list after the prices are in. Until it has, those of the last reading count
+-- (user 2026-12-26: "Auction house scans need to be faster"): the list stays, and Buy looks up the real price anyway.
+-- fn runs with them lent; -> what pcall says
+local lending
+local function due(q)
+  local good, at, house = pcall(q.ProfGuide.LastScan)
+  local all = type(q.db) == "table" and q.db.ahsuf
+  local s = good and at and house and type(all) == "table" and all[house]
+  if type(s) == "table" and type(s.items) == "table" and s.t ~= at and (time and time() or 0) - at < 60 then return s, at end
+end
+local function lend(q, fn)
+  local s, at = due(q)
+  local t = s and s.t
+  lending = s ~= nil
+  if s then s.t = at end
+  local ok, err = pcall(fn)
+  if s then s.t = t end
+  lending = nil
+  return ok, err
+end
 -- what the tab stands on: when any of it changes, it is worked out again
 function state(q)
   local B = q.GearBudget
   local at, house = q.ProfGuide.LastScan()
   return table.concat({ tostring(at), tostring(house), tostring(q.GearLevel.sales), tostring(q.Gear.ver), tostring(q.player.level), tostring(q.GearGuide.Role()),
-    tostring(B.Max()), tostring(B.Total()), B.Sorting(), tostring(I.Prices.Scanning()) }, "/")
+    tostring(B.Max()), tostring(B.Total()), B.Sorting(), tostring(lending or due(q) ~= nil) }, "/")
 end
 -- is there anything to go by? -> nil, or what to say instead of the list
 local function notYet(q)
   local at, house = q.ProfGuide.LastScan()
   local cur = I.Prices.current
   if cur and cur.side == "Neutral" then return "This is a neutral auction house. The upgrades shown here come from your own faction's, so go to one of those to buy them." end
-  if I.Prices.Scanning() then return "Reading the auction house..." end
+  -- (read before: those prices are shown while it is read again, and Buy looks up the real one)
   if not at or cur and house ~= cur.key then
+    if I.Prices.Scanning() or I.Prices.Soon() then return READING end
+    if I.db.ahscan ~= false and cur then return "The auction house didn't give its list. The game allows that about every 15 minutes: try \"Look again\" a little later." end
     return I.db.ahscan == false and "Click \"Look again\" to read the auction house." or "Reading the auction house..."
   end
   if q.GearLevel.On() then
@@ -433,11 +457,11 @@ local function start(row)
   O.Find(row.id, row.suffix, row.name, function(offer, why)
     if box ~= b then return end
     if not offer then
-      if why == "gone" then live[row.k] = false; dirty = true end
+      if why == "gone" then found(row.k, false); dirty = true end
       b.step, b.text = "say", why == "gone" and "Nobody sells it any more." or why == "versions" and "It comes in several versions. Pick the one you want on the Buy tab."
         or "The auction house didn't answer. Try again in a moment."
     else
-      if offer.price ~= row.price then live[row.k] = offer.price; dirty = true end
+      if offer.price ~= row.price then found(row.k, offer.price); dirty = true end
       b.offer, b.step = offer, "ask"
       local gold = GetMoney and GetMoney() or 0
       if gold < offer.price then b.step, b.text = "say", ("It costs %s now - you need %s more."):format(coin(offer.price), coin(offer.price - gold)) end
@@ -470,7 +494,7 @@ local function yes()
         or "No confirmation from the auction house. Look in your mailbox before you buy it again."
     end
     -- (not known whether it went through: not offered again till the next scan)
-    if not ok and why ~= "refused" then live[b.row.k] = false; dirty = true end
+    if not ok and why ~= "refused" then found(b.row.k, false); dirty = true end
     soon()
   end)
   soon()
@@ -798,11 +822,15 @@ function paint()
   win.bg:SetColorTexture(bg[1], bg[2], bg[3], 1)
   local GG = q.GearGuide
   GG.Hold(true)
-  local ok, err = pcall(function()
+  local ok, err = lend(q, function()
     local picked = q.Gear.SpecPicked()
     local s = state(q)
     if picked and (dirty or s ~= mark) and not (box and mark) then
-      if s:match("^[^/]*/[^/]*") ~= (mark or ""):match("^[^/]*/[^/]*") then live, seen = {}, {} end      -- (a new scan knows better)
+      if s:match("^[^/]*/[^/]*") ~= (mark or ""):match("^[^/]*/[^/]*") then
+        -- (a new scan knows better - than what was looked up before it was asked for)
+        seen = {}
+        for k in pairs(live) do if not I.Prices.listAt or (liveAt[k] or 0) < I.Prices.listAt then live[k] = nil end end
+      end
       dirty, mark = false, s
       data = gather(q)
       win.tries = data.loading and (win.tries or 0) + 1 or 0
@@ -813,7 +841,7 @@ function paint()
     h:Text(0, 4, w - 330, picked and ("%s gear"):format(q.L[q.Gear.RoleName(GG.Role())]) or "Your character", 16, "accent")
     h:Tabs(w, 2, { { "Look again", function()
         local _, why = I.Prices.Scan(false)
-        if why == "recent" then say("Prices are less than 15 minutes old. Buy always looks up the real price first.") else say("Reading the auction house...") end
+        if why == "recent" then say("Prices are less than 15 minutes old. Buy always looks up the real price first.") elseif I.Prices.Scanning() then say(READING) else say("The auction house can't be read right now.", true) end
       end, false, "Reads the whole auction house again (the game allows it every 15 minutes)." },
       { "Shopping list", function() S.Toggle() end }, { "Change spec", function() win.picking = not win.picking or nil; soon() end, win.picking } })
     h:Finish(28)
@@ -870,7 +898,7 @@ local function build(ah)
   win.plain:SetWidth(460)
   win.plain:SetWordWrap(true)
   win.plain:Hide()
-  win:SetScript("OnShow", function() S.AH.want = nil; S.AH.moving = (S.AH.moving or 0) + 1; dirty, msg = true, nil; paint() end)
+  win:SetScript("OnShow", function() S.AH.want = nil; S.AH.moving = (S.AH.moving or 0) + 1; dirty, msg = true, nil; if I.Prices.Scanning() then say(READING) end paint() end)
   win:SetScript("OnHide", function() preview = nil; if box then close() end if GameTooltip then GameTooltip:Hide() end end)
   local acc = 0
   win:SetScript("OnUpdate", function(_, el)
@@ -921,6 +949,11 @@ end)
 I:On("AUCTION_HOUSE_CLOSED", function() box = nil; if win and win.ask then win.ask:Hide() end if win then win:Hide() end end)
 for _, e in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED", "PLAYER_LEVEL_UP" }) do I:On(e, function() if U.IsShown() then I.Throttle("upgradesBags", 1, function() dirty = true; soon() end) end end) end
 I:On("IN_SHOP_CHANGED", function() soon() end)
+I:On("IN_SCAN", function(on)
+  if not U.IsShown() then return end
+  if on then say(READING) elseif msg == READING then msg = nil end
+  soon()
+end)
 -- (put on what you bought, wherever you are: it isn't tried on any more)
 I:On("PLAYER_EQUIPMENT_CHANGED", function()
   local q = ready()
