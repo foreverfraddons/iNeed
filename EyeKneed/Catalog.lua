@@ -878,6 +878,8 @@ local WEAPONS = {
   { "gun", "Gun", { "Guns" }, "guns rifle rifles", "INV_Weapon_Rifle_01" },
   { "thrown", "Thrown weapon", { "Thrown" }, "throwing weapons throw knives", "INV_ThrowingKnife_02" },
 }
+-- the plain plural typed by itself ("swords"): learning them, before any item or person of a name like it (user 2026-12-29: "yes put training first")
+local PLURAL = { swords = "sword", axes = "axe", maces = "mace", daggers = "dagger", staves = "staff", polearms = "polearm", bows = "bow", crossbows = "crossbow", guns = "gun" }
 local SKILLNAME = {}
 for _, w in ipairs(WEAPONS) do for _, s in ipairs(w[3]) do SKILLNAME[s] = true end end
 -- who can learn what (classic's rules: a word of warning only, WoW Forever may let you)
@@ -1897,6 +1899,8 @@ function C:Search(text, limit)
   for _, e in ipairs(C:Queries()) do
     local s = score(e.low .. " " .. (e.kw or ""), words, whole)
     if s and e.weapon and (e.weapon == "hand") == (hand ~= nil) then s = s + 0.6 end
+    local kind = PLURAL[whole]
+    if s and kind and e.weapon and e.id:gsub("[12]$", "") == "weapon:" .. kind then s = s + 100 end
     if s then hits[#hits + 1] = { e, s + (e.quick and not e.plain and 6 or 0) + (e.rank and 3 or 0) + (e.prof and 1 or 0) + 2 } end
   end
   if #whole >= 3 then
