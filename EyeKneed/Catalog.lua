@@ -1220,8 +1220,9 @@ local function findMoonwell(here)
       end
     end
   end
-  -- one per zone: the SAFEST one there for your side - fewest of the other side's people (guards,
-  -- townsfolk: ForeverDB nfac + spawns) within 150 yd, then the most of your own, then the nearest
+  -- one per zone: the nearest you can walk to, whoever's ground it is on (user 2026-12-29: "Show closest moonwell, regardless of faction"). The line
+  -- under it still says for which side it is safe. Where nothing is near (another continent): the safest one of the zone - fewest of the
+  -- other side's people (guards, townsfolk: ForeverDB nfac + spawns) within 150 yd, then the most of your own
   local me = I.player.faction
   local out, byZone = {}, {}
   for _, w in ipairs(wells) do
@@ -1246,16 +1247,19 @@ local function findMoonwell(here)
     local crests = (w.safeA and CREST.A or "") .. (w.safeH and CREST.H or "")
     c.note = "Safe for: " .. (crests ~= "" and crests or "|cffff6152nobody|r")
     c.noteInRoot = true
-    -- (the ones that aren't safe for you after every safe one, however near)
-    c.rankAdd = safe and 0 or 20000
+    c.unsafe = not safe
+    if not here and c.unsafe then c.rankAdd = 20000 end          -- (the game doesn't say where you are: nothing is closest)
     local k = (c.sub or "?") .. ":" .. w.pt.i
     local e = byZone[k]
     local function better(x, y)
-      local dx, dy = (x.rankAdd > 0) and 1 or 0, (y.rankAdd > 0) and 1 or 0
-      if dx ~= dy then return dx < dy end
+      if x.dist and y.dist then
+        local wx, wy = D.CanWalk(here, x.pt) and true or false, D.CanWalk(here, y.pt) and true or false
+        if wx ~= wy then return wx end
+        return x.dist < y.dist
+      end
+      if x.unsafe ~= y.unsafe then return y.unsafe end
       if x.foes ~= y.foes then return x.foes < y.foes end
-      if x.friends ~= y.friends then return x.friends > y.friends end
-      return (x.dist or 9e9) < (y.dist or 9e9)
+      return x.friends > y.friends
     end
     if not e then
       byZone[k] = c
