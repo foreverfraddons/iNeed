@@ -131,7 +131,7 @@ function I:Go(c, mode, sure)
   end
   TK:Stop("new")
   local key = (c.id and ("c" .. c.id)) or c.key
-  local ok = TK:Aim({ pt = c.pt, label = c.name, key = key, icon = c.icon,
+  local ok = TK:Aim({ pt = c.pt, label = c.name, what = c.what, key = key, icon = c.icon,
     npcName = c.npcName or (c.key and c.key:sub(1, 1) == "c" and c.name) or nil,
     mode = mode == "waypoint" and "waypoint" or "guide" })
   if not ok then return false end

@@ -56,6 +56,7 @@ L.ELEMS = ELEMS
 local applyTo
 applyTo = function(e)
   local f = e.frame()
+  if f and e.key == "bar" and I.Menu.Docked() then return end          -- (it's on a data bar)
   if f then
     pcall(function()
       f:SetScale(e.scale())
@@ -477,6 +478,7 @@ function L:Enter()
   if InCombatLockdown and InCombatLockdown() then I:Print("Not in combat - try the layout again after the fight.") return end
   active = true
   L.leaving, L.reopen = nil, nil
+  if I.Broker then I.Broker.Tick() end               -- (off the data bar while you lay things out)
   if I.Menu then I.Menu:Close() end
   if _G.EyeKneedSettings then _G.EyeKneedSettings:Hide() end
   if _G.EyeKneedTeach then _G.EyeKneedTeach:Hide() end

@@ -446,7 +446,8 @@ local function whenOpen(fn, n)
 end
 I:On("AUCTION_HOUSE_SHOW", function() whenOpen(function()
   hookAH()
-  S.ShowPage(true)
+  -- (as you left it the last time; never opened here: closed, the icon on the window's edge opens it)
+  if I.db.shopTab.open or (S.page and S.page:IsShown()) then S.ShowPage(true) end
   -- (guided here for something: search it at once; else the first thing still to buy)
   local item = S.pending or S.Next()
   S.pending = nil
@@ -500,7 +501,7 @@ local function build()
   close.x = T.Text(close, 15, T.c.dim)
   close.x:SetPoint("CENTER")
   close.x:SetText("x")
-  close:SetScript("OnClick", function() f:Hide() end)
+  close:SetScript("OnClick", function() if f.docked then I.db.shopTab.open = false end f:Hide() end)
   f.sub = T.Text(f, 10, T.c.dim)
   f.sub:SetPoint("TOPLEFT", 12, -32)
   f.sub:SetPoint("RIGHT", f, "RIGHT", -12, 0)
@@ -697,6 +698,8 @@ local function build()
     self.clear:SetShown(#list - open > 0)
   end
   f:SetScript("OnShow", function(s) s:Refresh() end)
+  f:HookScript("OnShow", function() S.PlaceTab(); S.PaintTab() end)       -- (the icon on the auction house window)
+  f:HookScript("OnHide", function() S.PlaceTab(); S.PaintTab() end)
   f:HookScript("OnHide", function(s) for _, r in ipairs(s.rows) do if r.amount:HasFocus() then r.amount:ClearFocus() end end end)
   f:Hide()
   return f
@@ -726,44 +729,258 @@ function S.ShowPage(atAH)
   local f = S.Frame()
   f:Raise()
   f:ClearAllPoints()
+  f.where = nil
   local ah = ahFrame()
   if atAH and ah and ah:IsShown() then
     f.docked = true
-    f:SetPoint("TOPLEFT", ah, "TOPRIGHT", 4, 0)
+    f:SetPoint("TOPLEFT", ah, "TOPRIGHT", 0, 0)       -- (S.PlaceTab: where there is room)
   else
     f.docked = nil
     f:SetPoint("CENTER", UIParent, "CENTER", 260, 40)
   end
   f:Show()
   f:Refresh()
+  S.PlaceTab()
 end
 function S.Toggle()
   local f = S.Frame()
-  if f:IsShown() then f:Hide() else S.ShowPage(AH.IsOpen()) end
+  local on = not f:IsShown()
+  -- (at the auction house: kept for the next visit. Escape and leaving close it too, but that isn't you closing the list)
+  if AH.IsOpen() then I.db.shopTab.open = on end
+  if on then S.ShowPage(AH.IsOpen()) else f:Hide() end
 end
 I:On("IN_SHOP_CHANGED", function() if S.page and S.page:IsShown() then S.page:Refresh() end end)
 I:On("IN_PRICES", function() if S.page and S.page:IsShown() then S.page:Refresh() end end)
 
--- a tab on the auction house window's edge to bring the page back when you closed it
-I:On("AUCTION_HOUSE_SHOW", function() whenOpen(function()
+-- ------------------------------------------------------------------ the icon on the auction house window
+-- (user 2026-12-30: "AH Icon need to be attached and remember if it was open or closed the last time visited if no memery of which,
+-- closed by default, icon needs to move around just like mefirst, and if there is items in the list have a number one the icon")
+-- It sits on an edge of the window; Alt + hold left click moves it along the nearest one (as MeFirst's tab does); a click opens and
+-- closes the list, and that is kept. I.db.shopTab = { open, edge = right / left / top / bottom, at = how far along it }
+local TAB = 32
+local function rectOf(f)                          -- in the auction house window's own units
+  local k = f:GetEffectiveScale() / ahFrame():GetEffectiveScale()
+  local l, r, t, b = f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom()
+  if l and r and t and b then return l * k, r * k, t * k, b * k end
+end
+local function spotOf()
+  local s = I.db.shopTab
+  local e = s.edge
+  if (e == "right" or e == "left" or e == "top" or e == "bottom") and type(s.at) == "number" and s.at == s.at then return e, s.at end
+  return "right", 40
+end
+-- what else sticks out of that edge where the icon could sit (the window's own tabs, MeFirst's, other addons'), as stretches along it
+local function taken(edge, l, r, t, b, l0, t0)
+  local list, seen = {}, 0
+  local flat = edge == "top" or edge == "bottom"
+  local function look(f, depth)
+    if seen > 400 or type(f) ~= "table" or f == S.tab or f == S.page then return end
+    seen = seen + 1
+    if (f.IsForbidden and f:IsForbidden()) or not f:IsVisible() then return end
+    local fl, fr, ft, fb = rectOf(f)
+    if fl and f ~= ahFrame() then
+      local out
+      if edge == "right" then out = fr > r + 4 and fl < r + TAB and fl > r - 14
+      elseif edge == "left" then out = fl < l - 4 and fr > l - TAB and fr < l + 14
+      elseif edge == "top" then out = ft > t + 4 and fb < t + TAB and fb > t - 14
+      else out = fb < b - 4 and ft > b - TAB and ft < b + 14 end
+      local long = flat and fr - fl or ft - fb
+      if out and long >= 8 and long <= 300 then list[#list + 1] = flat and { fl - l0, fr - l0 } or { t0 - ft, t0 - fb } return end
+    end
+    if depth < 2 and f.GetChildren then for _, c in ipairs({ f:GetChildren() }) do look(c, depth + 1) end end
+  end
+  pcall(look, ahFrame(), 0)
+  if type(_G.MeFirstTab) == "table" then pcall(look, _G.MeFirstTab, 2) end
+  return list
+end
+-- the free place along the edge nearest to the one you gave it
+local function freeSpot(want, most, list)
+  local function free(x)
+    for _, n in ipairs(list) do if x < n[2] + 1.5 and x + TAB > n[1] - 1.5 then return false end end
+    return true
+  end
+  want = math.max(0, math.min(most, want))
+  if free(want) then return want end
+  local best
+  for _, n in ipairs(list) do
+    for _, x in ipairs({ n[2] + 2, n[1] - 2 - TAB }) do
+      if x >= 0 and x <= most and free(x) and (not best or math.abs(x - want) < math.abs(best - want)) then best = x end
+    end
+  end
+  return best or want
+end
+-- how far MeFirst's open drawer (and its tab, if asked) reaches out of an edge: the icon and the list go past it, not over it
+local function drawer(edge, l, r, t, b, withTab)
+  local far = 0
+  local function reach(f, near)
+    if type(f) ~= "table" or not f.IsVisible or not f:IsVisible() then return end
+    local fl, fr, ft, fb = rectOf(f)
+    if not fl or fb > t or ft < b and edge ~= "bottom" then return end
+    if edge == "right" and fl > r - 14 and fl < r + near then far = math.max(far, fr - r)
+    elseif edge == "left" and fr < l + 14 and fr > l - near then far = math.max(far, l - fl)
+    elseif edge == "top" and fb > t - 14 and fb < t + near then far = math.max(far, ft - t)
+    elseif edge == "bottom" and ft < b + 14 and ft > b - near then far = math.max(far, b - fb) end
+  end
+  pcall(reach, _G.MeFirstFrame, 14)
+  if withTab then pcall(reach, _G.MeFirstTab, far + 14) end
+  return far
+end
+-- the icon on its edge, and the list beside it: outside the window when the screen has the room, else over it. With the list
+-- outside on the icon's side the icon rides on the list's far edge
+function S.PlaceTab()
+  local ah, b, f = ahFrame(), S.tab, S.page
+  if not (ah and b and ah:IsShown()) then return end
+  local l, r, t, bo = rectOf(ah)
+  if not l then return end
+  local edge, at = spotOf()
+  local open = f and f:IsShown() and f.docked
+  local side, dx, past = nil, 0, drawer(edge, l, r, t, bo)
+  if open then
+    local k = f:GetEffectiveScale() / ah:GetEffectiveScale()
+    local sl, sr = rectOf(UIParent)
+    local w = W * k
+    local pr, pl = drawer("right", l, r, t, bo, true), drawer("left", l, r, t, bo, true)
+    -- (no room past MeFirst's drawer: over the drawer, and only without room there either over the window itself)
+    if r + pr + w + TAB + 4 > sr then pr = 0 end
+    if l - pl - w - TAB - 4 < sl then pl = 0 end
+    local fits = { right = r + pr + w + TAB + 4 <= sr, left = l - pl - w - TAB - 4 >= sl }
+    side = edge == "left" and (fits.left and "left") or edge ~= "left" and fits.right and "right" or nil
+    local where = ("%s %s %.1f %.1f"):format(tostring(side), edge, pr, pl)
+    if f.where ~= where then
+      f.where = where
+      f:ClearAllPoints()
+      if side == "right" then f:SetPoint("TOPLEFT", ah, "TOPRIGHT", pr / k, 0)
+      elseif side == "left" then f:SetPoint("TOPRIGHT", ah, "TOPLEFT", -pl / k, 0)
+      elseif edge == "left" then f:SetPoint("TOPLEFT", ah, "TOPLEFT", 0, 0)
+      else f:SetPoint("TOPRIGHT", ah, "TOPRIGHT", 0, 0) end
+    end
+    if side == edge then dx = w; past = side == "right" and pr or pl end
+    if dx > 0 then at = math.min(at, f:GetHeight() * k - TAB) end
+  end
+  local flat = edge == "top" or edge == "bottom"
+  local most = math.max(0, (flat and r - l or t - bo) - TAB)
+  at = dx > 0 and math.max(0, math.min(most, at)) or freeSpot(at, most,
+    taken(edge, l - (edge == "left" and past or 0), r + (edge == "right" and past or 0), t + (edge == "top" and past or 0), bo - (edge == "bottom" and past or 0), l, t))
+  dx = dx + past
+  local where = ("%s %.1f %.1f"):format(edge, at, dx)
+  if b.where == where then return end
+  b.where = where
+  b:ClearAllPoints()
+  if edge == "right" then b:SetPoint("TOPLEFT", ah, "TOPRIGHT", dx - 1, -at)
+  elseif edge == "left" then b:SetPoint("TOPRIGHT", ah, "TOPLEFT", 1 - dx, -at)
+  elseif edge == "top" then b:SetPoint("BOTTOMLEFT", ah, "TOPLEFT", at, dx - 1)
+  else b:SetPoint("TOPLEFT", ah, "BOTTOMLEFT", at, 1 - dx) end
+end
+function S.PaintTab()
+  local b = S.tab
+  if not b then return end
+  local n = S.Open()
+  b.num:SetText(n > 99 and "99+" or tostring(n))
+  b.badge:SetWidth(math.max(15, (b.num:GetStringWidth() or 6) + 7))
+  b.badge:SetShown(n > 0)
+  T.SetBorderColor(b, T.rgba((b.moving or b.over) and T.c.accent or T.c.line))
+end
+-- the icon follows the mouse along the nearest edge
+local function follow(b)
   local ah = ahFrame()
-  if not ah or S.tab then return end
+  local l, r, t, bo = rectOf(ah)
+  local x, y = GetCursorPosition()
+  if not (l and x) then return end
+  local k = ah:GetEffectiveScale()
+  x, y = x / k, y / k
+  local m = b.moving
+  -- (a still hand moves nothing)
+  if not m.going then
+    if math.abs(x - m.x) < 4 and math.abs(y - m.y) < 4 then return end
+    m.going = true
+  end
+  local function far(px, py) return math.sqrt((x - px) ^ 2 + (y - py) ^ 2) end
+  local cx, cy = math.max(l, math.min(r, x)), math.max(bo, math.min(t, y))
+  local d = { right = far(r, cy), left = far(l, cy), top = far(cx, t), bottom = far(cx, bo) }
+  local now = spotOf()
+  local best = now
+  -- (a little stickiness: it doesn't flicker at a corner)
+  for _, e in ipairs({ "right", "left", "top", "bottom" }) do if d[e] < d[best] - (best == now and 12 or 0) then best = e end end
+  local at = (best == "right" or best == "left") and t - y or x - l
+  I.db.shopTab.edge, I.db.shopTab.at = best, math.floor(math.max(0, at - TAB / 2) + 0.5)
+  S.PlaceTab()
+end
+local function drop(b)
+  local m = b.moving
+  if not m then return end
+  b.moving = nil
+  if m.open and AH.IsOpen() then S.ShowPage(true) end
+  S.PaintTab()
+end
+local function buildTab(ah)
   local b = CreateFrame("Button", "EyeKneedShopTab", ah)
   S.tab = b
-  b:SetSize(32, 32)
-  b:SetPoint("TOPLEFT", ah, "TOPRIGHT", 2, -40)
+  b:SetSize(TAB, TAB)
+  b:SetFrameStrata("DIALOG")
+  b:SetClampedToScreen(true)
   T.Panel(b, true)
   b.icon = b:CreateTexture(nil, "ARTWORK")
   b.icon:SetTexture(CART)
   b.icon:SetSize(20, 20)
   b.icon:SetPoint("CENTER")
   b.icon:SetVertexColor(T.rgba(T.c.gold))
-  b:SetScript("OnClick", function() S.Toggle() end)
-  b:SetScript("OnEnter", function(s) GameTooltip:SetOwner(s, "ANCHOR_RIGHT"); GameTooltip:SetText("EyeKneed: Shopping list", 1, 0.82, 0); GameTooltip:Show() end)
-  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  -- (under the page while it is open)
-  S.Frame():HookScript("OnShow", function() b:SetShown(not S.page.docked) end)
-  S.Frame():HookScript("OnHide", function() if ah:IsShown() then b:Show() end end)
+  -- how many are still to buy
+  b.badge = CreateFrame("Frame", nil, b)
+  b.badge:SetHeight(15)
+  b.badge:SetPoint("CENTER", b, "TOPRIGHT", -5, -5)
+  T.RFill(b.badge, T.c.bad, 7)
+  b.num = T.Text(b.badge, 11, { 1, 1, 1 }, "OUTLINE")
+  b.num:SetPoint("CENTER", 0, 0)
+  b.num:SetJustifyH("CENTER")
+  b:SetScript("OnClick", function(s)
+    if s.dragged then s.dragged = nil return end        -- (letting go after a move isn't a click)
+    GameTooltip:Hide()
+    S.Toggle()
+  end)
+  b:SetScript("OnEnter", function(s)
+    s.over = true
+    S.PaintTab()
+    if s.moving then return end
+    local n = S.Open()
+    GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
+    GameTooltip:SetText("EyeKneed: Shopping list", 1, 0.82, 0)
+    GameTooltip:AddLine(n > 0 and n .. " to buy" or "Nothing to buy", 1, 1, 1)
+    GameTooltip:AddLine("Click to " .. (S.page and S.page:IsShown() and "close it." or "open it."), 1, 1, 1)
+    GameTooltip:AddLine("Alt + hold left click to move this icon.", 0.6, 0.6, 0.6)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function(s) s.over = nil; S.PaintTab(); GameTooltip:Hide() end)
+  b:SetScript("OnMouseDown", function(s, mouse)
+    if mouse ~= "LeftButton" then return end
+    s.dragged = nil
+    if not (IsAltKeyDown and IsAltKeyDown()) then return end
+    local x, y = GetCursorPosition()
+    local k = ah:GetEffectiveScale()
+    s.dragged = true
+    s.moving = { x = x / k, y = y / k, open = S.page and S.page:IsShown() }
+    GameTooltip:Hide()
+    if S.page then S.page:Hide() end                     -- (it comes back beside the icon's new place)
+    S.PaintTab()
+  end)
+  b:SetScript("OnMouseUp", function(s, mouse) if mouse == "LeftButton" then drop(s) end end)
+  b:SetScript("OnHide", function(s) if s.moving then s.moving.open = false; drop(s) end end)
+  local t = 0
+  b:SetScript("OnUpdate", function(s, el)
+    if s.moving then
+      if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then drop(s) else follow(s) end
+      return
+    end
+    -- (tabs of others that come, go or move)
+    t = t + el
+    if t < 0.3 then return end
+    t = 0
+    S.PlaceTab()
+  end)
+end
+I:On("AUCTION_HOUSE_SHOW", function() whenOpen(function()
+  if not S.tab then buildTab(ahFrame()) end
+  S.PlaceTab(); S.PaintTab()
 end) end)
+I:On("IN_SHOP_CHANGED", function() S.PaintTab() end)
 
 I:Command("shop", "your shopping list", function() S.Toggle() end)

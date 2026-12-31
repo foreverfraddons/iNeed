@@ -27,8 +27,8 @@ local FRAMES = {
   end,
 }
 local HIDDEN = {
-  button = function() return not I.db.button.shown or I.db.bar.on end,
-  bar = function() return not (I.db.button.shown and I.db.bar.on) end,
+  button = function() return I.Menu.Docked() ~= nil or not I.db.button.shown or I.db.bar.on end,
+  bar = function() return I.Menu.Docked() ~= nil or not (I.db.button.shown and I.db.bar.on) end,
 }
 
 local function sizeOf(el, f)

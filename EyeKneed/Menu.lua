@@ -20,13 +20,20 @@ local onBar = false             -- the open list hangs on the bar and uses the b
 -- the bar's height and the narrowest it gets at size 100% (all of "I need...  (type to search)" can be read), and the
 -- smallest size (user 2026-12-25: "If I go to small the bar disappears" - at 60% it was a 114 x 20 speck)
 local BAR_H, BAR_MIN, BAR_LOW = 34, 260, 0.8
-local function barOn() return I.db.bar.on and true or false end
+-- set while EyeKneed's block stands on an EllesmereUI data bar and the search box is laid over it (user 2026-12-30: "Searchbar mode
+-- built into the bar"; Broker.lua finds the block): { content, button = the block's frames, box = the search box is there too }.
+-- Nothing of EyeKneed's own is on the screen then, neither the button nor the bar.
+local docked
+local function barSet() return I.db.bar.on and true or false end      -- (what the settings say, for when it's on the screen)
+local function barOn() if docked then return docked.box and true or false end return barSet() end
 -- what stands on the screen: the button, or the bar in its place
-local function anchor() if barOn() then return bar end return btn end
--- the list's own spot (layout mode): one for the button, one for the bar
-local function listSpot() if barOn() then return I.db.bar.menuAt end return (I.db.look or {}).menuAt end
-local function setListSpot(v) if barOn() then I.db.bar.menuAt = v else I.db.look.menuAt = v end end
+local function anchor() if docked and not docked.box then return docked.content end if barOn() then return bar end return btn end
+-- the list's own spot (layout mode): one for the button, one for the bar, one for the data bar
+local function spots() return docked and I.db.dock or barSet() and I.db.bar or I.db.look or {} end
+local function listSpot() return spots().menuAt end
+local function setListSpot(v) spots().menuAt = v end
 M.ListSpot, M.SetListSpot, M.BarOn = listSpot, setListSpot, barOn
+function M.Docked() return docked end
 -- the list's measures: the roomy one, or the compact one (settings) - slim rows, one line each
 local MAXROWS = 12
 local ROWS, ROW_H, W = 7, 50, 340
@@ -414,6 +421,9 @@ local function go(entry, mode)
     local f = b[mode == "waypoint" and "way" or "guide"]
     if f then M:Close(); f.fn(c) return end
   end
+  -- (what you asked for, "Repairs": the search box on a data bar says that, not his name)
+  local qr = entry.query or view.query
+  c.what = qr and qr.label or nil
   M:Close()
   -- (a dungeon entrance from the "other choices": its pin opens the map too)
   if c.dungeon and I.Dungeons then
@@ -1100,6 +1110,7 @@ function M:ApplyLook(quiet, same)
   for _, b in ipairs({ menu and menu.ownSearch or false, bar and bar.box or false }) do
     if b then b.glass:SetVertexColor(T.rgba(T.c.dim)) end
   end
+  M.DockGrey()
   if _G.EyeKneedTeach then _G.EyeKneedTeach:SetScale(lk.winScale or 1) end
   if I.Layout and I.Layout.Active and I.Layout:Active() then
     I.Layout:Refresh()
@@ -1394,9 +1405,10 @@ local function buildSettings()
   if UISpecialFrames then table.insert(UISpecialFrames, "EyeKneedSettings") end
   local form = newForm(f, 290)
   form.head("On your screen")
-  form.dropdown("Show EyeKneed as", { { id = false, label = "Button" }, { id = true, label = "Search bar" } }, barOn, function(id) M:SetBar(id) end)
+  form.dropdown("Show EyeKneed as", { { id = false, label = "Button" }, { id = true, label = "Search bar" } }, barSet, function(id) M:SetBar(id) end)
   form.dropdown("Active route", { { id = "both", label = "Tab and ring" }, { id = "tab", label = "Tab" }, { id = "ring", label = "Ring" }, { id = "off", label = "Off" } },
     function() return look().route or "both" end, function(id) look().route = id; M.RouteLook() end)
+  if I.Broker and I.Broker.Settings then I.Broker.Settings(form, ONOFF) end
   form.y = form.y - 4
   form.head("Look and layout")
   form.note("Click a box in the layout to change that thing: theme and borders on the list, the button's size and so on.", 3)
@@ -1453,7 +1465,7 @@ openList = function(text, how)
   if not menu then buildMenu() end
   -- the bar's search box, or the list's own (the button, a data bar's block, the bar hidden)
   local was = onBar
-  onBar = barOn() and bar ~= nil and bar:IsShown() and not M.from
+  onBar = barOn() and bar ~= nil and bar:IsVisible() and not M.from
   if was and not onBar and bar then bar.typed = nil; setText(bar.box, "") end
   menu.search = onBar and bar.box or menu.ownSearch
   menu.ownSearch:SetShown(not onBar); menu.star:SetShown(not onBar)
@@ -1488,12 +1500,14 @@ local OPTS = {
   { "Sounds", get = function() return I.db.sound end, set = function(v) I.db.sound = v end },
   { "Settings, layout and look", function() M:Open(); M:ToggleSettings() end },
   { "Reset the list's order", function() M:ResetOrder() end, show = function() return I.db.order ~= nil end },
-  { "Search bar instead of the button", get = barOn, set = function(v) M:SetBar(v) end },
-  { "Lock it in place", get = function() return I.db.button.locked end, set = function(v) I.db.button.locked = v end },
+  { "Take it off the data bar", function() I.db.dock.on = false; if I.Broker then I.Broker.Tick() end end, show = function() return docked ~= nil end },
+  { "Search bar instead of the button", get = barSet, set = function(v) M:SetBar(v) end, show = function() return not docked end },
+  { "Lock it in place", get = function() return I.db.button.locked end, set = function(v) I.db.button.locked = v end, show = function() return not docked end },
   -- (these two leave the options open and where they are: one click after another, and never by accident on "Hide it")
-  { "Bigger", function() M:Bigger(0.15) end, stay = true },
-  { "Smaller", function() M:Bigger(-0.15) end, stay = true },
-  { "Hide it  (/eyekneed button)", function() M:ShowButton(false) end, gap = 10 },
+  { "Bigger", function() M:Bigger(0.15) end, stay = true, show = function() return not docked end },
+  { "Smaller", function() M:Bigger(-0.15) end, stay = true, show = function() return not docked end },
+  { "Hide it  (/eyekneed button)", function() M:ShowButton(false) end, gap = 10,
+    show = function() return not docked or (docked.room and docked.pad > 0) or false end },          -- (never both the box and the icon gone)
 }
 local function showOpts()
   if not opts then
@@ -1642,12 +1656,13 @@ function M.BarSize()
   return math.max(BAR_MIN, (c.w or 340) / (c.scale or 1)), BAR_H
 end
 function M:SizeBar()
-  if not bar then return end
+  if not bar or docked then return end
   bar:SetScale(I.db.bar.scale or 1)
   bar:SetSize(M.BarSize())
 end
 -- its top left corner and size on the screen (UIParent units): kept, and put on the bar
 function M:BarResize(left, top, w, h)
+  if docked then return end
   local c = I.db.bar
   c.scale = math.floor(math.max(BAR_LOW, math.min(2.5, h / BAR_H)) * 100 + 0.5) / 100
   c.w = math.floor(math.max(BAR_MIN * c.scale, math.min(1000, w)) + 0.5)
@@ -1658,7 +1673,7 @@ local function screenRect(f)
   local s = f:GetEffectiveScale() / UIParent:GetEffectiveScale()
   return (f:GetLeft() or 0) * s, (f:GetTop() or 0) * s, (f:GetRight() or 0) * s, (f:GetBottom() or 0) * s
 end
-local function placeBar() if not bar then return end T.Place(bar, I.db.bar.at, "CENTER", 0, -180) end
+local function placeBar() if not bar or docked then return end T.Place(bar, I.db.bar.at, "CENTER", 0, -180) end
 -- (made smaller than it may be now: back to a size you can see and grab, its corner where it was)
 local function healBar()
   local c = I.db.bar
@@ -1677,7 +1692,7 @@ local function buildBar()
   bar:SetClampedToScreen(true)
   M:SizeBar()
   placeBar()
-  local function start() if not I.db.button.locked then bar.moving = true; bar:StartMoving() end end
+  local function start() if not I.db.button.locked and not docked then bar.moving = true; bar:StartMoving() end end
   local function stop()
     if not bar.moving then return end
     bar.moving = nil
@@ -1719,7 +1734,7 @@ local function buildBar()
   cover:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   handle(cover)
   -- (locked: a click that slipped a little is still a click)
-  cover:SetScript("OnDragStart", function() if I.db.button.locked then box:SetFocus() else start() end end)
+  cover:SetScript("OnDragStart", function() if I.db.button.locked or docked then box:SetFocus() else start() end end)
   cover:SetScript("OnClick", function(_, mouse)
     if mouse == "RightButton" then
       if opts and opts:IsShown() then opts:Hide() else showOpts() end
@@ -1816,6 +1831,7 @@ local function buildBar()
     t = t + el
     if t < 0.1 then return end
     t = 0
+    if docked then g:Hide() return end
     g:SetShown(g.left ~= nil or (not I.db.button.locked and not s.moving and not (I.Layout and I.Layout:Active())
       and not (I.Ellesmere and I.Ellesmere.unlock) and s:IsMouseOver(6, -10, -6, 10)) or false)
   end)
@@ -1832,8 +1848,161 @@ function M.BarFrame()
   if not bar then buildBar(); bar:Hide() end
   return bar
 end
+-- ---- the search box on a data bar: the bar's own box, laid over EyeKneed's block in the data bar's dark look. The block itself
+-- draws the icon beside it (Broker.lua: its colour, its tooltip, its clicks)
+local EDGE, EDGE_ON, GREY = { 0.23, 0.27, 0.30 }, { 0.05, 0.82, 0.62 }, { 0.66, 0.69, 0.71 }
+local function accentOf()
+  local e = rawget(_G, "EllesmereUI")
+  if type(e) == "table" and type(e.GetAccentColor) == "function" then
+    local ok, r, g, b = pcall(e.GetAccentColor)
+    if ok and type(r) == "number" and type(g) == "number" and type(b) == "number" then return r, g, b end
+  end
+  return EDGE_ON[1], EDGE_ON[2], EDGE_ON[3]
+end
+local function edge(on)
+  local s = bar and bar.skin
+  if not s then return end
+  local r, g, b = EDGE[1], EDGE[2], EDGE[3]
+  if on then r, g, b = accentOf() end
+  for _, t in ipairs(s.edges) do t:SetColorTexture(r, g, b, 1) end
+end
+-- where you're being led and how far, or the count of the farming route, in the empty box; the x beside it stops it
+local function paintLed()
+  local s = bar and bar.skin
+  if not s then return end
+  local box = bar.box
+  local name, info, r
+  if docked and docked.box and not box:HasFocus() and blank(box:GetText()) then
+    name, info, _, r = M.RouteNow()
+    local a = TK:Current()
+    if name and r then name = name:gsub(", stop %d+ of %d+$", "") elseif name and a then name = a.what or a.label or name end
+  end
+  s.led:SetShown(name ~= nil)
+  box.glass:SetShown(name == nil)
+  box.hint:SetShown(name == nil and box:GetText() == "")
+  if not name then return end
+  if s.info:GetText() ~= info then s.info:SetText(info) end
+  local room = (box:GetWidth() or 0) - 8 - 24 - (info ~= "" and (s.info:GetStringWidth() or 0) + 6 or 0)
+  if s.name:GetText() ~= name or s.room ~= room then
+    s.room = room
+    s.name:SetText(name)
+    local w = s.name.GetUnboundedStringWidth and s.name:GetUnboundedStringWidth() or s.name:GetStringWidth() or 0
+    s.name:SetWidth(math.max(10, math.min(room, w + 1)))
+  end
+end
+local function buildSkin()
+  local box = bar.box
+  local s = { edges = {}, all = {} }
+  bar.skin = s
+  local bg = box:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:SetColorTexture(0.11, 0.133, 0.149, 1)
+  s.all[1] = bg
+  for i, e in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" }, { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
+    local t = box:CreateTexture(nil, "BORDER")
+    t:SetPoint(e[1]); t:SetPoint(e[2])
+    if i < 3 then t:SetHeight(1) else t:SetWidth(1) end
+    s.edges[i], s.all[i + 1] = t, t
+  end
+  local led = CreateFrame("Frame", nil, box)
+  s.led = led
+  led:SetAllPoints()
+  led:SetFrameLevel((bar.cover:GetFrameLevel() or 1) + 2)
+  led:Hide()
+  s.name, s.info = led:CreateFontString(nil, "OVERLAY"), led:CreateFontString(nil, "OVERLAY")
+  for _, fs in ipairs({ s.name, s.info }) do
+    fs:SetFont(T.FONT, 12, "")
+    fs:SetTextColor(1, 1, 1, 1)
+    fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false)
+  end
+  s.name:SetPoint("LEFT", 8, 0)
+  s.info:SetPoint("LEFT", s.name, "RIGHT", 6, 0)
+  local x = CreateFrame("Button", nil, led)
+  s.x = x
+  x:SetSize(22, 22)
+  x:SetPoint("RIGHT", 0, 0)
+  x.t = x:CreateTexture(nil, "ARTWORK")
+  x.t:SetTexture("Interface\\Buttons\\UI-StopButton")
+  x.t:SetSize(13, 13)
+  x.t:SetPoint("CENTER")
+  x.t:SetVertexColor(GREY[1], GREY[2], GREY[3], 1)
+  x:SetScript("OnEnter", function(b)
+    b.t:SetVertexColor(1, 1, 1, 1)
+    GameTooltip:SetOwner(b, "ANCHOR_TOP")
+    GameTooltip:SetText("Stop", 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  x:SetScript("OnLeave", function(b) b.t:SetVertexColor(GREY[1], GREY[2], GREY[3], 1); GameTooltip:Hide() end)
+  x:SetScript("OnClick", function() GameTooltip:Hide(); M:StopRoute(); paintLed() end)
+  box:HookScript("OnEditFocusGained", function() if docked then edge(true); paintLed() end end)
+  box:HookScript("OnEditFocusLost", function() s.lostAt = GetTime(); if docked then edge(false); paintLed() end end)
+  -- (a data bar that hides once the mouse is off it, or in a fight, while you type: the list goes on with a box of its own)
+  box:HookScript("OnHide", function()
+    if not (docked and docked.box and onBar and M:IsOpen()) or blank(box:GetText()) or not UIParent:IsShown() then return end
+    -- (the cursor only when you were typing: the game may take it from the box just before this. Never while you walk or fight)
+    local typing = box:HasFocus() or s.lostAt == GetTime()
+    I.After(0, function()
+      local t = box:GetText()
+      if docked and docked.box and not bar:IsVisible() and M:IsOpen() and not blank(t) then openList(t, not typing and { quiet = true } or nil) end
+    end)
+  end)
+end
+-- (its grey, not the theme's: after the look changed too)
+function M.DockGrey()
+  if not (docked and bar) then return end
+  bar.box.hint:SetTextColor(GREY[1], GREY[2], GREY[3], 1)
+  bar.box.glass:SetVertexColor(GREY[1], GREY[2], GREY[3], 1)
+end
+-- the box dressed for the data bar (font: the block's own), or as EyeKneed's own bar again
+local function dressBar(font)
+  local on, box, p, star = font ~= nil, bar.box, bar.panel, bar.star
+  if on and not bar.skin then buildSkin() end
+  local s = bar.skin
+  if not s then return end
+  for _, t in ipairs({ p.__fill, p.__border, box.bg, box.__border }) do t:SetShown(not on) end
+  for _, t in ipairs(s.all) do t:SetShown(on) end
+  bar.icon:SetShown(not on); star:SetShown(not on)
+  if not on then s.led:Hide(); box.glass:Show() end
+  p:ClearAllPoints(); box:ClearAllPoints(); box.glass:ClearAllPoints(); box.hint:ClearAllPoints()
+  bar:SetClampedToScreen(not on)
+  if on then
+    p:SetAllPoints(bar)
+    box:SetAllPoints(p)
+    box:SetFont(font[1], font[2], font[3])
+    box.hint:SetFont(font[1], font[2], font[3]); s.name:SetFont(font[1], font[2], font[3]); s.info:SetFont(font[1], font[2], font[3])
+    s.room = nil
+    box:SetTextColor(1, 1, 1, 1)
+    box:SetTextInsets(8, 24, 0, 0)
+    M.DockGrey()
+    box.glass:SetPoint("RIGHT", -7, -1)
+    box.hint:SetPoint("LEFT", 8, 0); box.hint:SetPoint("RIGHT", -24, 0)
+    box.hint:SetText("Search...")
+    edge(box:HasFocus())
+  else
+    p:SetPoint("TOPLEFT", 36, 0); p:SetPoint("BOTTOMRIGHT", 0, 0)
+    box:SetHeight(24)
+    box:SetPoint("LEFT", 5, 0); box:SetPoint("RIGHT", star, "LEFT", -4, 0)
+    box:SetFont(T.FONT, 12, "")
+    box.hint:SetFont(T.FONT, 11, "")
+    box:SetTextColor(T.rgba(T.c.text))
+    box:SetTextInsets(26, 8, 0, 0)
+    box.hint:SetTextColor(T.rgba(T.c.dim)); box.glass:SetVertexColor(T.rgba(T.c.dim))
+    box.glass:SetPoint("LEFT", 7, -1)
+    box.hint:SetPoint("LEFT", 26, 0); box.hint:SetPoint("RIGHT", -6, 0)
+    box.hint:SetText("I need...  (type to search)")
+    box.hint:SetShown(box:GetText() == "")
+  end
+end
 -- the button or the bar, as set
 local function present()
+  if docked then
+    if docked.box and not bar then buildBar() end
+    if btn then btn:Hide() end
+    if bar and not docked.box then bar.box:ClearFocus() end
+    if bar then bar:SetShown(docked.box and true or false) end
+    return
+  end
   local on, asBar = I.db.button.shown and true or false, barOn()
   if on and asBar and not bar then buildBar() end
   if on and not asBar and not btn then buildButton() end
@@ -1843,10 +2012,51 @@ local function present()
   end
   if btn then btn:SetShown(on and not asBar) end
 end
+-- onto EyeKneed's block in a data bar (d = { content, button, box, pad = from the button's left to the box, font }), nil = back on
+-- the screen. Asked again and again (Broker.lua): only what changed is done
+function M:Dock(d)
+  if not d then
+    if not docked then return end
+    M:Close()
+    docked = nil
+    if bar then
+      setText(bar.box, ""); bar.box:ClearFocus()
+      bar:SetParent(UIParent)
+      bar:SetFrameStrata("HIGH")
+      bar:SetHeight(BAR_H)
+      dressBar(nil)
+      M:SizeBar(); placeBar()
+    end
+    present()
+    M.RouteLook()
+    return
+  end
+  local was = docked
+  if was and was.content == d.content and was.button == d.button and (was.box and true) == (d.box and true) and was.pad == d.pad
+    and was.h == d.h and was.room == d.room and was.space == d.space and was.font[1] == d.font[1] and was.font[2] == d.font[2] and was.font[3] == d.font[3]
+    and (not d.box or bar:GetParent() == d.content) then return end
+  if not was or was.content ~= d.content or (was.box and true) ~= (d.box and true) then M:Close() end
+  docked = d
+  present()
+  if d.box then
+    bar:SetParent(d.content)                        -- (it shows, hides, fades and grows with the block)
+    bar:SetFrameStrata(d.content:GetFrameStrata())
+    bar:SetFrameLevel((d.button:GetFrameLevel() or 1) + 3)
+    bar:SetScale(1)
+    bar:ClearAllPoints()
+    bar:SetHeight(d.h)
+    bar:SetPoint("LEFT", d.button, "LEFT", d.pad, 0)
+    bar:SetPoint("RIGHT", d.button, "RIGHT", 0, 0)
+    dressBar(d.font)
+    bar:Show()
+  end
+  M.RouteLook()
+end
 -- the button turned into a search bar, or back
 function M:SetBar(on)
   on = on and true or false
-  if on == barOn() then return end
+  if on == barSet() then return end
+  if docked then I.db.bar.on = on; I.db.button.shown = true return end         -- (seen once it's off the data bar)
   if I.Layout and I.Layout.Active and I.Layout:Active() then I:Print("Press Done in the layout first.") return end
   local open = M:IsOpen()
   M:Close()
@@ -1865,12 +2075,21 @@ function M:SetBar(on)
   if open then M:Open() end
 end
 function M:ShowButton(on)
+  -- (on a data bar: the search box folded away, or back)
+  if docked then
+    if docked.room then I.db.dock.fold = not on end
+    if I.Broker then I.Broker.Tick(true) end
+    return
+  end
   if not on and barOn() then M:Close() end
   I.db.button.shown = on and true or false
   present()
   if not on then
     I:Print((barOn() and "Search bar" or "Button") .. " hidden. /eyekneed opens the list, /eyekneed button brings it back.")
   end
+end
+function M:ToggleButton()
+  if docked then M:ShowButton(I.db.dock.fold and true or false) else M:ShowButton(not I.db.button.shown) end
 end
 function M:ButtonScale(s)
   I.db.button.scale = s
@@ -2235,7 +2454,8 @@ local function dressTab(b)
   end
 end
 local function showRoute()
-  local b = anchor()
+  if docked then paintLed() end
+  local b = not docked and anchor() or nil                -- (on a data bar the box itself says it)
   local mode = look().route or "both"
   local busy = (I.Layout and I.Layout.Active and I.Layout:Active()) or (I.Ellesmere and I.Ellesmere.unlock)
   local name, info, part
@@ -2297,7 +2517,7 @@ function M.FindKey() return GetBindingKey and GetBindingKey(FIND) or nil end
 function M:Find()
   if not I.ready or not UIParent:IsShown() or (I.Layout and I.Layout.Active and I.Layout:Active()) then return end
   local box
-  if barOn() and bar and bar:IsShown() then
+  if barOn() and bar and bar:IsVisible() then
     if opts then opts:Hide() end
     box = bar.box
   else
@@ -2337,11 +2557,11 @@ I:On("IN_READY", function()
   T.ApplyCommandCenter()
   present()
 end)
-I:Command("button", "show / hide the EyeKneed button (or search bar)", function() M:ShowButton(not I.db.button.shown) end)
-I:Command("searchbar", "a search bar instead of the button, and back", function() M:SetBar(not barOn()) end)
+I:Command("button", "show / hide the EyeKneed button (or search bar)", function() M:ToggleButton() end)
+I:Command("searchbar", "a search bar instead of the button, and back", function() M:SetBar(not barSet()) end)
 I:Command("stop", "stop tracking", function() TK:Stop("you") end)
 I:Command("reset", "put the button (or search bar) back where it started", function()
-  if barOn() then
+  if barSet() then
     local c = I.db.bar
     c.at, c.w, c.scale = nil, 340, 1
     if bar then M:SizeBar(); placeBar() end

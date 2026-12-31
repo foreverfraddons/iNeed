@@ -25,7 +25,9 @@ G.LIST = {
   { "Scarlet Monastery", 34, 45 }, { "The Drowned City", 35, 42, "forever" }, { "Razorfen Downs", 37, 46 },
   { "Krol'dok Stronghold", 40, 47, "forever" }, { "Uldaman", 41, 51 }, { "Zul'Farrak", 44, 54 },
   { "Maraudon", 46, 55 }, { "Alcaz Prison", 48, 55, "forever" }, { "The Temple of Atal'Hakkar", 50, 60 },
-  { "Blackrock Depths", 52, 60 }, { "Blackrock Spire", 55, 60 }, { "Upper Blackrock Spire", 55, 60 },
+  { "Blackrock Depths", 52, 60 },
+  -- (user 2026-12-29: "there is only one entrance": lower and upper are one portal, inside the mountain - the spot EverArrow found, R-6)
+  { "Blackrock Spire (Lower and Upper)", 55, 60, words = "lbrs ubrs", at = { i = 0, x = -7522.5, y = -1233.0, z = 286 } },
   { "Dire Maul", 55, 60 }, { "Blackmaw Hold", 55, 60, "forever" }, { "Scholomance", 58, 60 }, { "Stratholme", 58, 60 },
   { "The Shaper's Terrace", 58, 60, "forever" },
   -- raids: the three that are open (Blizzard's raid overview: from 2026-12-09)
@@ -70,7 +72,7 @@ function G.All()
   for _, e in ipairs(G.LIST) do
     local keys = { norm(e[1]) }
     for _, a in ipairs(ALIAS[e[1]] or {}) do keys[#keys + 1] = norm(a) end
-    local pt
+    local pt = e.at
     -- (by ForeverDB's own number: there is another Hyjal Summit in its list. One with two doors has two rows)
     local own = e.dng and DB.dng and DB.dng[e.dng] and DB.dng[e.dng][3]
     if own then
@@ -85,7 +87,7 @@ function G.All()
       end
     end
     for _, k in ipairs(keys) do
-      local en = ent[k]
+      local en = not pt and ent[k]
       if en then
         -- (a world spot whose zones don't include the zone ForeverDB's dng puts it in is a wrong one: The Shaper's
         -- Terrace at Bloodhoof Village instead of Un'Goro - dng wins then)
@@ -113,7 +115,7 @@ function G.All()
           kind = e[4], pt = p, zone = D:ZoneName(p) or "", key = d.key }
       end
     elseif pt then
-      out[#out + 1] = { name = e[1], lo = e[2], hi = e[3], kind = e[4], shut = e.shut, pt = pt, zone = D:ZoneName({ i = pt.i, x = pt.x, y = pt.y }) or "" }
+      out[#out + 1] = { name = e[1], lo = e[2], hi = e[3], kind = e[4], shut = e.shut, words = e.words, pt = pt, zone = D:ZoneName({ i = pt.i, x = pt.x, y = pt.y }) or "" }
     end
   end
   G.all = out
@@ -261,7 +263,7 @@ local function build()
     local lv = I.player and I.player.level or 1
     local list = {}
     for _, e in ipairs(G.All()) do
-      local hay = (e.name .. " " .. e.zone .. " " .. (e.kind or "dungeon")):lower()
+      local hay = (e.name .. " " .. e.zone .. " " .. (e.kind or "dungeon") .. " " .. (e.words or "")):lower()
       local ok = true
       for _, w in ipairs(words) do
         local n = tonumber(w)

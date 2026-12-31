@@ -23,6 +23,11 @@ and the farm icon (farm list, right-click: Where) - each only when that way appl
 Data bars: EyeKneed registers a LibDataBroker launcher named "EyeKneed" (its icon; left-click the list,
 right-click stop / farm list, shift-click show / hide the button), so it can sit in EllesmereUI DataBars'
 "Broker Plugin" block, Titan Panel, ChocolateBar and the like. The text shows a running route's goals.
+On an EllesmereUI data bar the block is an icon that watches what runs low (gear, arrows or bullets, food, bag
+space, new spells at your class trainer: orange, then red) and the search box beside it.
+
+Auction house: the shopping list's icon sits on the window's edge with the number of items to buy. Click it for
+the list (open or closed is kept for the next visit), Alt + hold left click to move it.
 
 Creature drops: every item that drops from (or is skinned from) creatures with a known spot has a "Farm" row
 with routes, like ores and herbs - camps per zone (a lone named or rare creature counts), and creatures inside a

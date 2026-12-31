@@ -579,6 +579,7 @@ function IN:Go(n)
   if not watch then watch = CreateFrame("Frame"); watch:SetScript("OnUpdate", onWatch) end
   idx = n
   IN.pending = nil
+  if I.Broker then I.Broker.Tick() end               -- (off the data bar while the guide is on)
   local s = steps[n]
   s.done = nil
   I.char.guideAt = { mode = IN.mode, id = s.id }          -- (a /reload or logging out in the middle: on from here)
@@ -724,6 +725,8 @@ local function covered()
 end
 -- (this character, or another one of the account meanwhile)
 local function done() return I.db.introDone or (type(EyeKneedDB) == "table" and EyeKneedDB.introDone) or false end
+-- (EyeKneed goes onto a data bar once the guide has been through: the guide shows the button and the bar themselves)
+function IN:Through() return done() and not idx and not IN.away and not hiddenForCombat end
 local QUIET = 5                 -- seconds nothing is in the way (Questicus' "What's new" and layout come a moment after its setup)
 local waiter
 -- (again: it was up already, also one asked for by hand)

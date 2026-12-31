@@ -6,7 +6,7 @@ local I = {}
 _G.EyeKneed = I
 I.name = ADDON or "EyeKneed"
 I.version = "1.6.78"
-I.REV = 97
+I.REV = 98
 I.MEDIA = "Interface\\AddOns\\EyeKneed\\Media\\"
 
 -- an item's name, link, ... (WoW Forever has it in C_Item only: the old global is gone)
@@ -163,6 +163,10 @@ local DEFAULT_GLOBAL = {
   debug = false,
   button = { shown = true, locked = false, scale = 1 },   -- the EyeKneed button (Menu.lua)
   bar = { on = true, w = 340, scale = 1 },                -- the search bar in its place (+ at, menuAt); new characters start with it (r92)
+  -- the icon and the search box on an EllesmereUI data bar (Broker.lua): fold = only the icon; what the icon warns about, and from where
+  -- (0 = never): gear = worst piece in %, ammo, food = pieces left, bags = free slots, spells = new ones at your class trainer
+  dock = { on = true, fold = false, warn = { gear = 30, ammo = 200, food = 5, bags = 4, spells = 1 } },
+  shopTab = {},                                           -- the shopping list's icon on the auction house window (Shop.lua): open, edge, at
   minimap = { hide = false, angle = 232 },                -- minimap button (Host.lua)
   collect = true,          -- flight times and auction prices kept and shared (EyeKneedCollect)
   sound = true,
@@ -218,7 +222,7 @@ I.ReadPlayer = readPlayer
 -- everything"): these live in EyeKneedChar.set. What was learned about the world (prices, vendors, trainers, flight
 -- costs) stays shared by the account: it's the same for everybody.
 local PERSONAL = {}
-for k in ("button bar minimap collect sound look hidden shown order runAt goalAt favs farm runs ahscan ahtip introDone hideTipSeen"):gmatch("%a+") do PERSONAL[k] = true end
+for k in ("button bar dock shopTab minimap collect sound look hidden shown order runAt goalAt favs farm runs ahscan ahtip introDone hideTipSeen"):gmatch("%a+") do PERSONAL[k] = true end
 I.PERSONAL = PERSONAL
 local function copy(v)
   if type(v) ~= "table" then return v end

@@ -74,7 +74,7 @@ local function build()
   border:SetPoint("TOPLEFT")
   btn:SetScript("OnClick", function(_, b)
     if b == "RightButton" then
-      if I.Track:Current() then I.Track:Stop("you") else I.Menu:ShowButton(not I.db.button.shown) end
+      if I.Track:Current() then I.Track:Stop("you") else I.Menu:ToggleButton() end
     else
       I.Menu:Toggle()
     end
