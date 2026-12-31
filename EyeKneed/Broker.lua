@@ -124,6 +124,9 @@ local function myTeacher()
   if not rawget(_G, "ForeverDB") or not I.Data:Load() then return nil end
   local db, best, most = I.Data.db, false, 0
   local title = (TITLE[I.player.class] or "?") .. " Trainer"
+  -- (one whose window you opened goes first: that is the live list)
+  local seen = I.Prof.BestRead(title)
+  if seen then teacher = seen return seen end
   for id, t in pairs(db.trainer or {}) do
     local npc = db.npc[id]
     if type(t) == "table" and type(t.s) == "table" and npc and npc[2] == title then
@@ -182,6 +185,7 @@ I:On("TRAINER_SHOW", function()
     end
   end)
 end)
+I:On("IN_TAUGHT", function() teacher, spells = nil, nil end)
 local LIST = { { "gear", "Repairs" }, { "ammo", "Arrows" }, { "food", "Food & water" }, { "bags", "Bags" }, { "spells", "Class trainer" } }
 -- { { key, label, state, text } ... }, and the worst state of all
 function B.Needs()

@@ -50,7 +50,7 @@ local function madeItem(it, kind)
   return byName[it.plain] or nil
 end
 local function iconOf(it)
-  local tex = try(C_Spell and C_Spell.GetSpellTexture, it.id) or try(GetSpellTexture, it.id)
+  local tex = it.id and (try(C_Spell and C_Spell.GetSpellTexture, it.id) or try(GetSpellTexture, it.id)) or it.icon
   if tex and tex ~= QUESTION then return tex end
   local row = it.item and D.db.item[it.item]
   if row and row[8] and row[8] ~= 0 then return row[8] end
@@ -118,7 +118,7 @@ end
 I.Teach.GameTip = gameTip
 local function spellTip(tt, e)
   local it = e.it
-  gameTip(tt, "spell", it.id, it.plain)
+  if it.id then gameTip(tt, "spell", it.id, it.plain) else tt:SetText(it.plain, 1, 0.82, 0); tt:AddLine(" ") end
   if e.state == "known" then
     tt:AddLine("You already know this.", 0.5, 0.86, 0.35)
   else
@@ -302,7 +302,7 @@ end
 -- the window's head: badge icon, title, the line under it, the summary; then the rows
 local function open(c, badge, sum, list, msg, linked)
   if not win then build() end
-  view.cand, view.offset = c, 0
+  view.cand, view.offset, view.teach = c, 0, nil
   win.badge:SetShown(badge ~= nil); win.badgeBg:SetShown(badge ~= nil)
   if badge then win.badge:SetTexture(badge) end
   win.title:ClearAllPoints()
@@ -321,11 +321,13 @@ end
 local function join(parts) return table.concat(parts, "   |cff" .. T.HEX.dim .. "-|r   ") end
 
 -- everything trainer `c` (a candidate from the list) can teach you
-function TE:Show(c)
+function TE:Show(c, keep)
   if not (c and c.id) then return end
   local tl = P.TeachList(c.id)
   if not tl then
-    return open(c, nil, nil, nil, "ForeverDB has no list for this trainer yet. It's added once someone opens his window in game (or with the next ForeverDB update).")
+    open(c, nil, nil, nil, "Nobody has written down what this trainer teaches yet. Talk to the trainer once: EyeKneed reads the window and keeps the list.")
+    view.teach = c.id
+    return
   end
   -- the header badge: the profession's icon when the trainer teaches just one
   local line, many
@@ -341,15 +343,16 @@ function TE:Show(c)
   if tl.known > 0 then parts[#parts + 1] = tl.known .. " known" end
   if you then parts[#parts + 1] = "|cff" .. T.HEX.dim .. you .. "|r" end
   local list = {}
+  if tl.from then list[1] = { text = "From " .. tl.from .. "'s window: same class." } end
   local function row(it, state)
     it.item = madeItem(it, tl.kind)
     local irow = it.item and D.db.item[it.item]
     -- (class spells come in ranks: the game knows which one this is)
-    local rank = not it.item and (try(C_Spell and C_Spell.GetSpellSubtext, it.id) or try(GetSpellSubtext, it.id))
+    local rank = not it.item and (it.rank or it.id and (try(C_Spell and C_Spell.GetSpellSubtext, it.id) or try(GetSpellSubtext, it.id)))
     local e = { it = it, state = state, icon = iconOf(it), tip = spellTip,
       label = ("|cff%s[%s]|r%s"):format(irow and (QUALITY[irow[2] or 1] or QUALITY[1]) or SPELL_HEX, it.plain,
         (type(rank) == "string" and rank ~= "") and ("  |cff" .. T.HEX.dim .. rank .. "|r") or ""),
-      link = spellLink(it.id, it.plain), link2 = it.item and itemLink(it.item) or nil,
+      link = it.id and spellLink(it.id, it.plain) or nil, link2 = it.item and itemLink(it.item) or nil,
       dim = state ~= "now", gray = state == "later" }
     if state == "now" then e.right = it.cost > 0 and I.Money(it.cost) or "free"
     elseif state == "later" then e.right, e.rcolor = it.short or it.why or "", T.c.bad
@@ -371,8 +374,16 @@ function TE:Show(c)
     list[#list + 1] = { head = "You already know" }
     for _, it in ipairs(tl.knownList) do row(it, "known") end
   end
+  local at = keep and view.offset or 0
   open(c, line and pi and pi[line] or nil, join(parts), list, nil, true)
+  view.teach = c.id
+  if at > 0 then view.offset = math.max(0, math.min(at, #list - VISIBLE)); paint() end
 end
+-- (his window was read while this one is open: the list comes at once, and moves on as you learn)
+I:On("IN_TAUGHT", function(npc)
+  local c = view.cand
+  if win and win:IsShown() and c and c.id == npc and view.teach == npc then TE:Show(c, true) end
+end)
 
 -- ------------------------------------------------------------------ what a vendor sells
 -- ForeverDB: vend (item -> its vendors), vendx[npc][item] = { p = copper, s = stack, n = how many he has,
