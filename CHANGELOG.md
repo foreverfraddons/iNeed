@@ -1,6 +1,6 @@
 # EyeKneed
 
-## Next
+## 1.6.81
 
 The first full release. One button, or a search bar, for "I need...": the nearest repairs, food, innkeeper, trainer, flight master, vendor and more, with EverArrow leading you there. New since the last betas:
 
