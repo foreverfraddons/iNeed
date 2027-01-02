@@ -1,9 +1,12 @@
 # Every push to main that changes the addon (EyeKneed/**) becomes a CurseForge release:
 #   checks the Lua, bumps the patch version (the repo holds the last released one - 1.6.2 was
-#   uploaded by hand), tags vX.Y.Z-beta and uploads with the BigWigs packager.
+#   uploaded by hand), tags vX.Y.Z and uploads with the BigWigs packager.
+# Every upload is a full release (Jeffrey, 2027-01-02: "We can no longer operate in beta"): the CurseForge app only
+# gives betas to players who chose them, so an addon that needs EyeKneed wouldn't get it. A beta only when asked for:
+# Actions -> Release -> Run workflow, type beta.
+# CHANGELOG.md is what players read: write the changes under "## Next" before pushing; the version number goes over it here.
 # Needs the repository secret CF_API_KEY (CurseForge API token). The project id is in
-# EyeKneed.toc (## X-Curse-Project-ID). Release type: beta, or set the repository variable
-# RELEASE_TYPE to "release". Actions -> Release -> Run workflow releases by hand.
+# EyeKneed.toc (## X-Curse-Project-ID).
 name: Release
 
 on:
@@ -11,6 +14,12 @@ on:
     branches: [main]
     paths: ["EyeKneed/**"]
   workflow_dispatch:
+    inputs:
+      type:
+        description: full release or beta
+        type: choice
+        options: [release, beta]
+        default: release
 
 permissions:
   contents: write
@@ -48,11 +57,11 @@ jobs:
       - name: Version and tag
         id: ver
         env:
-          RELEASE_TYPE: ${{ vars.RELEASE_TYPE }}
+          TYPE: ${{ inputs.type }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
-          suffix="-beta"; [ "$RELEASE_TYPE" = "release" ] && suffix=""
+          suffix=""; [ "$TYPE" = "beta" ] && suffix="-beta"
           # the version in the repo is the last one released: every release is the next patch
           # number, written into the .toc and Core.lua and committed back
           # (a newer push may have landed while this run waited: release on top of it)
@@ -61,6 +70,13 @@ jobs:
           IFS=. read -r a b c <<< "$v"; v="$a.$b.$((c + 1))"
           sed -i "s/^## Version: .*/## Version: $v/" EyeKneed/EyeKneed.toc
           sed -i "s/^I.version = \".*\"/I.version = \"$v\"/" EyeKneed/Core.lua
+          # the changelog: "## Next" becomes this version; nothing written there: the last commit's first line
+          name="$v"; [ "$TYPE" = "beta" ] && name="$v (beta)"
+          if grep -q '^## Next' CHANGELOG.md; then
+            sed -i "0,/^## Next.*/s//## $name/" CHANGELOG.md
+          else
+            { head -1 CHANGELOG.md; printf '\n## %s\n\n- %s\n' "$name" "$(git log -1 --no-merges --invert-grep --grep='skip ci' --format=%s -- EyeKneed | sed 's/^r[0-9]*: //')"; tail -n +2 CHANGELOG.md; } > /tmp/cl && cp /tmp/cl CHANGELOG.md
+          fi
           git commit -am "Version $v [skip ci]"
           tag="v$v$suffix"
           git tag -a "$tag" -m "EyeKneed $v"

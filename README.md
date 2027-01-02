@@ -9,7 +9,7 @@ EyeKneed's package (`.pkgmeta` externals: github.com/foreverfraddons/EverArrow, 
 (`## Dependencies: EverArrow`). Needs ForeverDB (a CurseForge
 required dependency).
 
-CurseForge project 1857650. Every push to `main` that changes `EyeKneed/` is released automatically
+CurseForge project 1857650. Every push to `main` that changes `EyeKneed/` is released automatically, as a full release
 (see `.github/workflows/release.yml`; needs the `CF_API_KEY` secret).
 
 Farming: a route's start window has an amount for each thing you gather on it (its own -/+ each). The farm
